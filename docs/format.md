@@ -9,6 +9,9 @@ All cryptography is [libsodium](https://doc.libsodium.org/).
 <journal>/
   journal.key     the master key, wrapped twice (JSON)
   e/<id>.omj      one encrypted file per entry
+  agents.omj      the agents paired with the journal, encrypted like an entry
+  a/<id>.oma      an entry an agent wrote, sealed to the journal and the agent
+  a/<id>.gone     an empty marker: the agent's entry with this id is yours now
 ```
 
 `<id>` is 32 random hex digits. File names carry no dates or titles. Files are created readable by
@@ -77,7 +80,49 @@ it.
 | 64 | `crypto_sign_detached` over every byte above, with the agent's Ed25519 key |
 
 The file key is 32 random bytes, new for every write. The signature is checked before anything is
-decrypted, and the signing key must belong to an agent the journal has paired.
+decrypted, and the signing key must belong to an agent in `agents.omj` that isn't revoked. The
+plaintext's `author` must be that agent's name. A file that fails any of these is reported, not loaded.
+
+If an id is in both `e/` and `a/`, the `e/` file is the one that counts: taking an entry over writes
+`e/<id>.omj` first, then deletes `a/<id>.oma` and writes `a/<id>.gone`.
+
+### `agents.omj`
+
+An entry file (`OMJ1`, under the master key) whose plaintext is JSON:
+
+```json
+{
+  "format": "omajournal-agents",
+  "version": 1,
+  "agents": [
+    { "name": "claude", "box": "<base64 X25519 public key>", "sign": "<base64 Ed25519 public key>",
+      "paired": "2026-11-21T12:00:00+05:30", "revoked": false }
+  ]
+}
+```
+
+Names are `[a-z][a-z0-9_-]{0,31}`. A removed agent stays in the list with `revoked: true`, so files it
+signed are still recognised and refused.
+
+### An agent's key file
+
+`~/.config/omajournal/agents/<name>.key`, 0600, in a 0700 folder, outside the journal so it doesn't
+sync:
+
+```json
+{
+  "format": "omajournal-agent",
+  "version": 1,
+  "name": "claude",
+  "journal": "/home/you/Journal",
+  "inbox": "<base64, the journal's inbox public key>",
+  "box": "<base64, 32-byte seed of the agent's X25519 keypair>",
+  "sign": "<base64, 32-byte seed of the agent's Ed25519 keypair>"
+}
+```
+
+The journal's inbox public key is written here when the agent is paired, which needs the master key,
+so nothing in the journal folder decides what an agent's entries are sealed to.
 
 ## The plaintext of an entry
 
@@ -99,6 +144,9 @@ Woke early…
 - `tags`, if any: `tags: [work, ideas]`. Tags are lower case, without their `#`, and made of letters,
   digits, `_` and `-`. `#tags` written in the body also count as the entry's tags, but they aren't copied
   here.
+- `author` and `revision`, only in an agent's `.oma` file: the agent's name, and how many times it has
+  written the entry, from 1.
+- `origin`, if any: the agent an entry of yours came from, once you've edited it or removed the agent.
 - `location`, if any: `location: { lat: 9.931233, lon: 76.267304, accuracy: 120 }`. Degrees north and
   east, with negative numbers for south and west, and the accuracy in metres (0 when unknown).
 

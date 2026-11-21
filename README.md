@@ -17,7 +17,9 @@ a calendar or in a timeline, and keep them unreadable to anyone without your pas
   iA Writer Quattro, Duo or Mono, serif or monospace, with a size. Moving through the list previews each
   font in the editor. Only the editor changes; the entries stay plain Markdown.
 - **Search:** Ctrl+F narrows the timeline to entries holding every word you type, whatever their case or
-  accents, and highlights the matches.
+  accents, and highlights the matches. `from:claude` keeps what an agent wrote, and `from:me` your own.
+- **Entries from AI agents:** Claude Code and other agents can add entries, and change the ones they
+  added, without being able to read anything else (see [Agents](#agents)).
 
 It follows the Omarchy theme, light or dark, Hyprland's window rounding, and the language picked under
 Setup > Language, all live.
@@ -90,6 +92,86 @@ whatever was public once can't be taken back. Even a private repository is worth
 - **Commits show when you wrote**, the same as file times do.
 - **A strong passphrase is what keeps the backup safe**, wherever it ends up.
 
+## Agents
+
+AI agents such as Claude Code can write to the journal through a local
+[MCP](https://modelcontextprotocol.io) server, `omajournal mcp`. An agent can add entries, and list,
+read, edit and delete the ones it wrote. It can't read your entries or another agent's: each agent's
+entries are encrypted to the journal and to that agent only, and the agent never holds your passphrase
+or the key that opens your entries.
+
+Pair an agent once, in your own terminal (it asks for your passphrase):
+
+```sh
+omajournal agents pair claude
+```
+
+That gives the agent a key of its own in `~/.config/omajournal/agents/` and prints how to set it up.
+For Claude Code, that's:
+
+1. Add the server, for every project:
+
+   ```sh
+   claude mcp add --scope user omajournal -- omajournal mcp --as claude
+   ```
+
+2. Let Claude use the journal's tools but not its files, in `~/.claude/settings.json`:
+
+   ```json
+   {
+     "permissions": {
+       "allow": ["mcp__omajournal__*"],
+       "deny": [
+         "Read(~/Journal/**)", "Edit(~/Journal/**)",
+         "Read(~/.config/omajournal/**)", "Edit(~/.config/omajournal/**)",
+         "Bash(omajournal:*)"
+       ]
+     }
+   }
+   ```
+
+3. For the same rule on every command Claude runs, turn on Claude Code's sandbox too. Permission rules
+   catch `cat` and the like but not, say, `grep -r` or a script. The sandbox applies to every project
+   and needs `bubblewrap` and `socat`; check it with `/sandbox` in Claude Code:
+
+   ```json
+   {
+     "sandbox": {
+       "enabled": true,
+       "failIfUnavailable": true,
+       "filesystem": { "denyRead": ["~/Journal", "~/.config/omajournal"] }
+     }
+   }
+   ```
+
+   Claude Code starts MCP servers outside the sandbox, so `omajournal mcp` can still reach the journal for
+   Claude while Claude itself can't.
+
+`agents pair` prints these with your own journal's folder. For other agents it prints the server's
+command and the JSON block most agents take for MCP servers; keep them out of the same two folders in
+whatever way they limit files and commands.
+
+Then ask the agent to write something, such as "add today's work to my journal". Its entries show its
+name in the timeline and the editor. **Editing an agent's entry makes it yours:** it's re-encrypted with
+your own entries, the agent can no longer read or change it, and it keeps a dim "claude · now yours"
+mark.
+
+| Command | Does |
+|---|---|
+| `omajournal agents pair NAME` | Give an agent a key and add it to the journal's list of agents |
+| `omajournal agents list` | List the agents, with how many entries each has |
+| `omajournal agents remove NAME` | Stop an agent writing; its entries become yours and its key is deleted |
+
+Names are lower case, such as `claude`, `codex` or `gemini`, and each agent has its own. The list of
+agents is encrypted in the journal and syncs with it, so a pairing covers every computer the journal is
+on. Each computer that runs the agent needs the agent's key file, though, which stays where it was made.
+
+**What this protects, and what it doesn't.** The encryption keeps your entries from any agent. It
+doesn't stop a program running as you from deleting files, which is what the Claude Code rules and
+sandbox above are for. Any program that can read an agent's key file can act as that agent, which means
+reading and changing that agent's own entries and nothing more. Install Omajournal from its package
+(root-owned in `/usr/bin`) rather than in `~/.local/bin`, where anything running as you could replace it.
+
 ## Keyboard
 
 | Keys | Action |
@@ -130,6 +212,8 @@ and backups:
 | `omajournal export --decrypt DIR` | Write every entry as a Markdown file into a new or empty folder |
 | `omajournal import DIR` | Add every `.md` file in a folder as a new entry |
 | `omajournal passwd` | Change the passphrase |
+| `omajournal agents pair\|list\|remove` | Manage the agents that write entries (see [Agents](#agents)) |
+| `omajournal mcp --as NAME` | The MCP server an agent's host starts; needs no passphrase |
 
 Each command asks for the passphrase on the terminal, with echo off. A script can give it on a file
 descriptor instead with `--passphrase-fd N` (for `passwd`, the current passphrase on the first line and
@@ -141,6 +225,8 @@ to stderr, and a failed command exits with 1.
 omajournal new --tag work --text "Shipped the release."
 pass show journal | omajournal list --month 2026-11 --json --passphrase-fd 0
 ```
+
+`list`, `search`, `show` and `export` include agents' entries, marked with who wrote them.
 
 **`export --decrypt` writes your entries unencrypted.** Anyone who can read that folder can read them,
 so delete it when you're done. Exported files keep their front matter, so `import` brings back their
