@@ -5,6 +5,7 @@
 #include <QFutureWatcher>
 #include <QObject>
 #include <QTimer>
+#include <optional>
 
 #include "entrymodel.h"
 #include "entrystore.h"
@@ -49,6 +50,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString currentText READ currentText NOTIFY currentChanged)
     Q_PROPERTY(SaveState saveState READ saveState NOTIFY saveStateChanged)
     Q_PROPERTY(QString saveError READ saveError NOTIFY saveStateChanged)
+    // An entry that couldn't be saved when the journal locked by itself,
+    // held in memory to be saved once it's unlocked again.
+    Q_PROPERTY(bool savePending READ savePending NOTIFY savePendingChanged)
 
 public:
     enum SaveState { Saved, Unsaved, Failed };
@@ -79,6 +83,7 @@ public:
     QString currentText() const { return m_current.body; }
     SaveState saveState() const { return m_saveState; }
     QString saveError() const { return m_saveError; }
+    bool savePending() const { return m_pending.has_value(); }
 
     // Starts an entry dated now. It is saved once it has text.
     Q_INVOKABLE void newEntry();
@@ -106,6 +111,10 @@ public:
     // Saves, forgets every decrypted entry, and wipes the key. False, and
     // still open, when the save fails, unless discarding was asked for.
     Q_INVOKABLE bool lock(bool discardUnsaved = false);
+    // For the screen lock, idling and sleep, where nobody is there to ask:
+    // locks even when the open entry can't be saved, and keeps that entry
+    // in memory, to open and save again after unlocking.
+    Q_INVOKABLE void lockKeepingUnsaved();
 
     // Your entries from e/, and agents' from a/.
     struct JournalLoad {
@@ -126,6 +135,7 @@ signals:
     void metadataChanged();
     void locationStateChanged();
     void tagCountsChanged();
+    void savePendingChanged();
 
 private:
     void load();
@@ -140,6 +150,8 @@ private:
     // the autosave.
     void edited();
     void refreshInlineTags();
+    // Opens what lockKeepingUnsaved() kept, once the journal has loaded.
+    void restorePending();
 
     Vault *m_vault;
     EntryModel m_entries;
@@ -169,4 +181,12 @@ private:
     QString m_saveError;
     QTimer m_autosave;
     QVariantMap m_entryDays;
+    // What lockKeepingUnsaved() couldn't save: the entry as edited, as it
+    // was last saved, and whether it was new.
+    struct Pending {
+        Entry current;
+        Entry saved;
+        bool isNew = false;
+    };
+    std::optional<Pending> m_pending;
 };

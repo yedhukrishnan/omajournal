@@ -28,6 +28,7 @@
 #include "entrystore.h"
 #include "inbox.h"
 #include "location.h"
+#include "locker.h"
 #include "markdownhighlighter.h"
 #include "mcp.h"
 #include "preferences.h"
@@ -1364,6 +1365,125 @@ private slots:
         QVERIFY(backend.lock());
     }
 
+    void backendLocksByItselfKeepingWhatItCouldntSave() {
+        QTemporaryDir dir;
+        Vault vault(dir.filePath("settings.json"), dir.filePath("journal"), Crypto::KdfLimits::minimum());
+        Backend backend(&vault);
+        QSignalSpy created(&vault, &Vault::created), unlocked(&vault, &Vault::unlocked);
+        vault.create("correct horse battery");
+        QTRY_COMPARE(created.size(), 1);
+        QTRY_VERIFY(!backend.loading());
+
+        // A lock with nothing unsaved keeps nothing.
+        backend.newEntry();
+        backend.setText("saved before");
+        backend.lockKeepingUnsaved();
+        QVERIFY(vault.locked());
+        QVERIFY(!backend.savePending());
+        vault.unlock("correct horse battery");
+        QTRY_COMPARE(unlocked.size(), 1);
+        QTRY_COMPARE(backend.entries()->count(), 1);
+        QCOMPARE(backend.currentText(), QString("saved before"));
+
+        // The screen locks while a save fails: the journal locks anyway, and
+        // the edits wait in memory, out of the timeline.
+        QVERIFY(QFile::setPermissions(vault.entriesPath(), QFile::ReadOwner | QFile::ExeOwner));
+        backend.setText("saved before, and after");
+        QVERIFY(!backend.save());
+        QSignalSpy pending(&backend, &Backend::savePendingChanged);
+        backend.lockKeepingUnsaved();
+        QVERIFY(vault.locked());
+        QVERIFY(backend.savePending());
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(backend.currentText(), QString());
+        QCOMPARE(backend.entries()->count(), 0);
+
+        // Once unlocked it's open again and saved.
+        QVERIFY(QFile::setPermissions(vault.entriesPath(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        vault.unlock("correct horse battery");
+        QTRY_COMPARE(unlocked.size(), 2);
+        QTRY_VERIFY(!backend.savePending());
+        QCOMPARE(backend.currentText(), QString("saved before, and after"));
+        QCOMPARE(backend.saveState(), Backend::Saved);
+        QCOMPARE(backend.entries()->count(), 1);
+        QVERIFY(backend.lock());
+        vault.unlock("correct horse battery");
+        QTRY_COMPARE(unlocked.size(), 3);
+        QTRY_COMPARE(backend.currentText(), QString("saved before, and after"));
+        QVERIFY(backend.lock());
+    }
+
+    // --- Locking by itself ----------------------------------------------------
+
+    void lockerSeesHyprlandsSessionLock() {
+        QTemporaryDir hypr;
+        const QString command = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"),
+                      R"([{"name":"eDP-1","solitaryBlockedBy":["CANDIDATE"]}])"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+        Locker locker(nullptr, command, events.fullServerName(), false);
+        QSignalSpy requested(&locker, &Locker::lockRequested);
+        QTRY_VERIFY(events.hasPendingConnections());
+        QLocalSocket *hyprland = events.nextPendingConnection();
+
+        // Locked, but nothing is open to lock: Hyprland isn't asked.
+        hyprland->write("activewindow>>,\n");
+        hyprland->flush();
+        QTest::qWait(200);
+        QCOMPARE(lines(hypr.filePath("calls")), 0);
+
+        locker.setArmed(true);
+        // Another window taking focus isn't a lock.
+        hyprland->write("activewindow>>kitty,~\n");
+        hyprland->flush();
+        QTest::qWait(200);
+        QCOMPARE(lines(hypr.filePath("calls")), 0);
+        // Nothing focused is asked about; a desktop with no windows isn't locked.
+        hyprland->write("activewindow>>,\n");
+        hyprland->flush();
+        QTRY_COMPARE(lines(hypr.filePath("calls")), 1);
+        QTest::qWait(200);
+        QCOMPARE(requested.size(), 0);
+        // A session lock is.
+        QVERIFY(write(hypr.filePath("response.json"),
+                      R"([{"name":"eDP-1","solitaryBlockedBy":["LOCK"]},{"name":"DP-1"}])"));
+        hyprland->write("activewindow>>,\n");
+        hyprland->flush();
+        QTRY_COMPARE(requested.size(), 1);
+        QCOMPARE(requested.first().first().value<Locker::Reason>(), Locker::ScreenLocked);
+    }
+
+    void lockerLocksAfterIdling() {
+        // Neither Hyprland nor logind: only the timer.
+        QTemporaryDir dir;
+        Locker locker(nullptr, dir.filePath("no-hyprctl"), dir.filePath("no.sock"), false);
+        QSignalSpy requested(&locker, &Locker::lockRequested);
+        QWindow window;
+        locker.setIdleTimeout(300);
+        QTest::qWait(450);
+        QCOMPARE(requested.size(), 0);
+
+        locker.setArmed(true);
+        // Input keeps it open.
+        for (int i = 0; i < 5; ++i) {
+            QTest::qWait(120);
+            QKeyEvent press(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, "a");
+            QCoreApplication::sendEvent(&window, &press);
+        }
+        QCOMPARE(requested.size(), 0);
+        QTRY_COMPARE(requested.size(), 1);
+        QCOMPARE(requested.first().first().value<Locker::Reason>(), Locker::Idle);
+        // Once, until it's armed again.
+        QTest::qWait(450);
+        QCOMPARE(requested.size(), 1);
+        // Never: no timer at all.
+        locker.setIdleTimeout(0);
+        locker.setArmed(true);
+        QTest::qWait(450);
+        QCOMPARE(requested.size(), 1);
+    }
+
     // --- The command line -----------------------------------------------------
 
     void cliPrintsUsage() {
@@ -1623,6 +1743,33 @@ private slots:
             return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
         }()).object();
         QCOMPARE(saved, QJsonObject({{"journal", "/somewhere/Journal"}}));
+    }
+
+    void preferencesKeepTheLockTime() {
+        QTemporaryDir dir;
+        const QString settings = dir.filePath("settings.json");
+        {
+            Preferences preferences(settings);
+            QCOMPARE(preferences.lockAfter(), Preferences::defaultLockAfter);
+            QSignalSpy changed(&preferences, &Preferences::lockAfterChanged);
+            preferences.lockSooner();
+            QCOMPARE(preferences.lockAfter(), 2);
+            preferences.lockSooner();
+            preferences.lockSooner();
+            QCOMPARE(preferences.lockAfter(), 1);
+            QCOMPARE(changed.size(), 2);
+            // Only the steps on offer.
+            preferences.setLockAfter(7);
+            QCOMPARE(preferences.lockAfter(), 1);
+            preferences.setLockAfter(60);
+            preferences.lockLater();
+            QCOMPARE(preferences.lockAfter(), 0);
+            preferences.lockLater();
+            QCOMPARE(preferences.lockAfter(), 0);
+        }
+        QCOMPARE(Preferences(settings).lockAfter(), 0);
+        QVERIFY(write(settings, "{\"lockAfter\": 7}"));
+        QCOMPARE(Preferences(settings).lockAfter(), Preferences::defaultLockAfter);
     }
 
     void themeKeepsSecondaryTextReadable() {
@@ -1957,6 +2104,17 @@ private slots:
         typeText(window, "!");
         QCOMPARE(backend.currentText(), QString::fromUtf8("Morning\u00a0pages!"));
         QTRY_COMPARE(backend.saveState(), Backend::Saved);
+
+        // The screen locking locks the journal too, without asking.
+        QVERIFY(QMetaObject::invokeMethod(window, "autoLock"));
+        QTRY_VERIFY(item("unlockScreen"));
+        QVERIFY(vault.locked());
+        QVERIFY(!item("savePending")->isVisible());
+        QTRY_VERIFY(item("unlockField")->hasActiveFocus());
+        typeText(window, "correct horse battery");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(item("journalView"));
+        QTRY_COMPARE(backend.currentText(), QString::fromUtf8("Morning\u00a0pages!"));
 
         // Formatting marks toggle around the selection.
         // A new entry starts beside existing ones, and stays open.

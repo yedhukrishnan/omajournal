@@ -3,10 +3,11 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-// Settings, on Ctrl+, as in most desktop apps. For now that's the writing
-// font and its size, from a short list: moving through it shows each font in the editor;
-// Enter or a click keeps it, and Escape or closing goes back to the font
-// from before. The editor stays in view, so the popup doesn't dim it.
+// Settings, on Ctrl+, as in most desktop apps: the writing font and its
+// size, when the journal locks by itself, and where it lives. The fonts are a
+// short list: moving through it shows each font in the editor; Enter or a
+// click keeps it, and Escape or closing goes back to the font from before.
+// The editor stays in view, so the popup doesn't dim it.
 Popup {
     id: popup
     objectName: "settingsPopup"
@@ -222,6 +223,46 @@ Popup {
             font.pixelSize: 12
             color: theme.colors.red
             text: preferences.saveError
+        }
+
+        // How long the journal stays open without input.
+        Label {
+            Layout.topMargin: 10
+            text: qsTr("Locking")
+            font.bold: true
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+
+            Label { text: qsTr("Lock after") }
+            SmallAction {
+                objectName: "lockSooner"
+                text: "−"
+                enabled: preferences.lockAfter !== 1
+                onClicked: preferences.lockSooner()
+            }
+            Label {
+                objectName: "lockAfterLabel"
+                Layout.minimumWidth: 96
+                horizontalAlignment: Text.AlignHCenter
+                text: preferences.lockAfter === 0 ? qsTr("Never")
+                    : qsTr("%Ln minutes", "", preferences.lockAfter)
+            }
+            SmallAction {
+                objectName: "lockLater"
+                text: "+"
+                enabled: preferences.lockAfter !== 0
+                onClicked: preferences.lockLater()
+            }
+            Item { Layout.fillWidth: true }
+        }
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            font.pixelSize: 12
+            color: theme.secondaryText
+            text: qsTr("Without input. The journal also locks when the screen locks and before the computer sleeps.")
         }
 
         // Where the journal lives, so it can be found for a backup or sync.

@@ -14,7 +14,9 @@ Rectangle {
     implicitHeight: 24
     implicitWidth: label.implicitWidth + 16
     radius: Math.min(4, theme.radius)
-    color: hover.hovered ? theme.colors.selection : "transparent"
+    color: hover.hovered && enabled ? theme.colors.selection : "transparent"
+    // At the end of a range, such as the shortest lock time, it fades.
+    opacity: enabled ? 1 : 0.4
 
     Label {
         id: label

@@ -4,9 +4,10 @@
 #include <QStringList>
 #include <QVariantList>
 
-// How the editor shows entries: the writing font and its size, kept in
-// settings.json. Only the look changes; entries stay plain Markdown, and the
-// rest of the window keeps the desktop's font.
+// How the editor shows entries, the writing font and its size, and how long
+// the journal stays open without input; kept in settings.json. Only the look
+// changes; entries stay plain Markdown, and the rest of the window keeps the
+// desktop's font.
 class Preferences : public QObject {
     Q_OBJECT
     // A family, a generic name ("serif", "monospace"), or empty for the
@@ -27,11 +28,17 @@ class Preferences : public QObject {
     // the chosen font if it's none of those.
     Q_PROPERTY(QVariantList fontChoices READ fontChoices NOTIFY fontChanged)
     Q_PROPERTY(QString saveError READ saveError NOTIFY saveErrorChanged)
+    // Minutes without input before the journal locks; 0 never locks for
+    // idling (the screen lock still does). One of lockChoices.
+    Q_PROPERTY(int lockAfter READ lockAfter WRITE setLockAfter NOTIFY lockAfterChanged)
 
 public:
     static constexpr int defaultSize = 16;
     static constexpr int minimumSize = 10;
     static constexpr int maximumSize = 40;
+    static constexpr int defaultLockAfter = 5;
+    // The steps the setting moves through, shortest first; 0 is never.
+    static QList<int> lockChoices() { return {1, 2, 5, 10, 15, 30, 60, 0}; }
 
     // Tests pass their own settings file.
     explicit Preferences(const QString &settingsFile = {}, QObject *parent = nullptr);
@@ -46,10 +53,15 @@ public:
     QStringList fontFamilies() const;
     QVariantList fontChoices() const;
     QString saveError() const { return m_saveError; }
+    int lockAfter() const { return m_lockAfter; }
+    void setLockAfter(int minutes);
 
     Q_INVOKABLE void enlargeFont() { setFontSize(m_fontSize + 1); }
     Q_INVOKABLE void shrinkFont() { setFontSize(m_fontSize - 1); }
     Q_INVOKABLE void resetFontSize() { setFontSize(defaultSize); }
+    // The next step up or down in lockChoices; up from an hour is never.
+    Q_INVOKABLE void lockLater();
+    Q_INVOKABLE void lockSooner();
     // Shows a font in the editor without choosing it, until endPreview().
     Q_INVOKABLE void previewFont(const QString &family);
     Q_INVOKABLE void endPreview();
@@ -64,6 +76,7 @@ public:
 signals:
     void fontChanged();
     void saveErrorChanged();
+    void lockAfterChanged();
 
 private:
     void save();
@@ -71,6 +84,7 @@ private:
     QString m_settingsFile;
     QString m_fontFamily;
     int m_fontSize = defaultSize;
+    int m_lockAfter = defaultLockAfter;
     QString m_previewFamily;
     bool m_previewing = false;
     QString m_saveError;

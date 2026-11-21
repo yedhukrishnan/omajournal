@@ -179,6 +179,14 @@ FocusScope {
         }
 
         Label {
+            objectName: "savePending"
+            Layout.fillWidth: true
+            visible: backend.savePending
+            wrapMode: Text.Wrap
+            color: theme.colors.yellow
+            text: qsTr("An entry couldn't be saved when the journal locked. It's saved once you unlock.")
+        }
+        Label {
             objectName: "unlockError"
             Layout.fillWidth: true
             visible: screen.error !== ""

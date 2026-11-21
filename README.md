@@ -30,8 +30,11 @@ Setup > Language, all live.
   passphrase unlocks through Argon2id. File names are random, so they give away no dates or titles.
 - At setup you get a **recovery key**. It's the only way back in if you forget the passphrase. Keep it
   somewhere safe, such as a password manager or on paper.
-- Locking (Ctrl+Shift+L, or closing the window) saves the open entry, then wipes the key and every
-  decrypted entry from memory. Nothing decrypted is ever written to disk.
+- Locking saves the open entry, then wipes the key and every decrypted entry from memory. Nothing
+  decrypted is ever written to disk. The journal locks on Ctrl+Shift+L, when the window closes, when
+  the screen locks, before the computer sleeps, and after 5 minutes without input (Settings, Ctrl+,
+  changes that or turns it off). If the entry can't be saved when it locks by itself, it waits in
+  memory and is saved once you unlock.
 - Omajournal turns off core dumps, so a crash can't write your entries to disk, and other programs
   running as you can't read its memory.
 - **Not hidden:** how many entries there are, their sizes, and when files changed. The passphrase can't

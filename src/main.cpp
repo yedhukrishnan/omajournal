@@ -12,6 +12,7 @@
 #include "backend.h"
 #include "cli.h"
 #include "crypto.h"
+#include "locker.h"
 #include "preferences.h"
 #include "theme.h"
 #include "translator.h"
@@ -85,6 +86,22 @@ int main(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+    QObject *window = engine.rootObjects().first();
+
+    // Locks by itself on the screen lock, before sleep and after idling.
+    // The window decides, since it knows when setup is still showing the
+    // recovery key.
+    Locker locker;
+    const auto followLockAfter = [&] { locker.setIdleTimeout(preferences.lockAfter() * 60 * 1000); };
+    followLockAfter();
+    QObject::connect(&preferences, &Preferences::lockAfterChanged, &locker, followLockAfter);
+    QObject::connect(&locker, &Locker::lockRequested, window, [window] {
+        QMetaObject::invokeMethod(window, "autoLock");
+    });
+
+    const auto followVault = [&] { locker.setArmed(!vault.locked()); };
+    followVault();
+    QObject::connect(&vault, &Vault::stateChanged, &locker, followVault);
 
     return app.exec();
 }

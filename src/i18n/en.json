@@ -10,6 +10,10 @@
     "one": "%Ln entry matches",
     "other": "%Ln entries match"
   },
+  "%Ln minutes": {
+    "one": "%Ln minute",
+    "other": "%Ln minutes"
+  },
   "%Ln words": {
     "one": "%Ln word",
     "other": "%Ln words"
@@ -20,6 +24,8 @@
   "A tag is letters, digits, - and _, with no spaces.": "A tag is letters, digits, - and _, with no spaces.",
   "Add a tag": "Add a tag",
   "Add where you are": "Add where you are",
+  "An entry couldn't be saved when the journal locked. It's saved once you unlock.": "An entry couldn't be saved when the journal locked. It's saved once you unlock.",
+  "An entry couldn't be saved when the journal locked. Unlock it to save the entry, or quit and lose the changes since the last save.": "An entry couldn't be saved when the journal locked. Unlock it to save the entry, or quit and lose the changes since the last save.",
   "At least 8 characters": "At least 8 characters",
   "Back": "Back",
   "Bold": "Bold",
@@ -38,7 +44,7 @@
   "Couldn't make the folder %1.": "Couldn't make the folder %1.",
   "Couldn't make the keys: the system is out of memory.": "Couldn't make the keys: the system is out of memory.",
   "Couldn't read the key file: %1": "Couldn't read the key file: %1",
-  "Couldn't save the font in %1: %2": "Couldn't save the font in %1: %2",
+  "Couldn't save settings in %1: %2": "Couldn't save settings in %1: %2",
   "Couldn't save the key file: %1": "Couldn't save the key file: %1",
   "Create journal": "Create journal",
   "Date and time": "Date and time",
@@ -65,13 +71,16 @@
   "Location isn't available: there's no session bus.": "Location isn't available: there's no session bus.",
   "Location permission was refused. It can be allowed again in the desktop's privacy settings.": "Location permission was refused. It can be allowed again in the desktop's privacy settings.",
   "Lock": "Lock",
+  "Lock after": "Lock after",
   "Lock the journal": "Lock the journal",
   "Lock without saving": "Lock without saving",
+  "Locking": "Locking",
   "Making your keys…": "Making your keys…",
   "Monospace": "Monospace",
   "Move through the calendar's days": "Move through the calendar's days",
   "Move through the timeline": "Move through the timeline",
   "N": "N",
+  "Never": "Never",
   "New entry": "New entry",
   "New entry on the calendar's day": "New entry on the calendar's day",
   "New passphrase": "New passphrase",
@@ -148,6 +157,7 @@
   "Weak": "Weak",
   "Welcome to Omajournal": "Welcome to Omajournal",
   "Within about %1 m": "Within about %1 m",
+  "Without input. The journal also locks when the screen locks and before the computer sleeps.": "Without input. The journal also locks when the screen locks and before the computer sleeps.",
   "Write something…": "Write something…",
   "Writing font": "Writing font",
   "Written by %1, now yours.": "Written by %1, now yours.",

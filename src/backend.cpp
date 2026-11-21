@@ -90,6 +90,10 @@ Backend::Backend(Vault *vault, LocationSource *location, QObject *parent)
                 result.own.entries << entry;
         m_entries.setEntries(std::move(result.own.entries));
         emit loadingChanged();
+        if (m_pending) {
+            restorePending();
+            return;
+        }
         // The newest entry opens, so the window starts where you left off.
         if (m_current.id.isEmpty() && m_entries.count() > 0)
             setCurrent(*m_entries.find(m_entries.idAt(0)), false);
@@ -394,6 +398,35 @@ bool Backend::lock(bool discardUnsaved) {
     setSaveState(Saved);
     m_vault->lock();
     return true;
+}
+
+void Backend::lockKeepingUnsaved() {
+    if (m_vault->locked())
+        return;
+    std::optional<Pending> pending;
+    if (!save())
+        pending = Pending{m_current, m_saved, m_currentIsNew};
+    lock(true);
+    if (pending) {
+        m_pending = std::move(pending);
+        emit savePendingChanged();
+    }
+}
+
+void Backend::restorePending() {
+    const Pending pending = std::move(*m_pending);
+    m_pending.reset();
+    emit savePendingChanged();
+    // Opened as it was last saved, then given back its edits, so it shows as
+    // unsaved and the autosave tries again.
+    m_entries.upsert(pending.saved);
+    setCurrent(pending.saved, pending.isNew);
+    m_current = pending.current;
+    m_inlineTags = EntryStore::inlineTags(m_current.body);
+    emit metadataChanged();
+    emit currentChanged();
+    edited();
+    save();
 }
 
 bool Backend::leaveCurrent() {

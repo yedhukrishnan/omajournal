@@ -32,11 +32,43 @@ ApplicationWindow {
         }
     }
 
-    // Closing locks: the open entry is saved first, and a save that fails
-    // asks rather than throwing the text away.
-    onClosing: (close) => {
-        if (vault.locked || pendingAction === "quit")
+    // The screen locking, idling and sleep lock without asking, since nobody
+    // may be there to answer: an entry that can't be saved stays in memory
+    // until the journal is unlocked again. Setup is left to finish, as its
+    // recovery key is only shown once.
+    function autoLock() {
+        if (!win.journalOpen)
             return
+        if (saveFailed.opened) {
+            pendingAction = ""
+            saveFailed.close()
+        }
+        backend.lockKeepingUnsaved()
+    }
+
+    // Nothing from the open journal stays on screen once it locks.
+    Connections {
+        target: vault
+        function onStateChanged() {
+            if (vault.locked)
+                settings.close()
+        }
+    }
+
+    // Closing locks: the open entry is saved first, and a save that fails
+    // asks rather than throwing the text away. An entry kept from a lock
+    // that couldn't save it asks too.
+    onClosing: (close) => {
+        if (pendingAction === "quit")
+            return
+        if (vault.locked) {
+            if (backend.savePending) {
+                close.accepted = false
+                pendingAction = "quit"
+                saveFailed.open()
+            }
+            return
+        }
         if (!backend.lock()) {
             close.accepted = false
             pendingAction = "quit"
@@ -178,6 +210,7 @@ ApplicationWindow {
 
             Label {
                 Layout.maximumWidth: 420
+                visible: text !== ""
                 wrapMode: Text.Wrap
                 color: theme.colors.red
                 text: backend.saveError
@@ -185,7 +218,9 @@ ApplicationWindow {
             Label {
                 Layout.maximumWidth: 420
                 wrapMode: Text.Wrap
-                text: qsTr("Keep editing to try again, or discard the changes since the last save.")
+                text: vault.locked
+                      ? qsTr("An entry couldn't be saved when the journal locked. Unlock it to save the entry, or quit and lose the changes since the last save.")
+                      : qsTr("Keep editing to try again, or discard the changes since the last save.")
             }
         }
 
@@ -193,7 +228,8 @@ ApplicationWindow {
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
             Button {
-                text: qsTr("Keep editing")
+                objectName: "keepButton"
+                text: vault.locked ? qsTr("Cancel") : qsTr("Keep editing")
                 flat: true
                 Material.roundedScale: theme.radius
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole

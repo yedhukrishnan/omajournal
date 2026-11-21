@@ -22,6 +22,31 @@ Preferences::Preferences(const QString &settingsFile, QObject *parent)
     const QJsonObject settings = Settings::read(m_settingsFile);
     m_fontFamily = settings.value("font").toString().trimmed();
     m_fontSize = std::clamp(settings.value("fontSize").toInt(defaultSize), minimumSize, maximumSize);
+    // A value written by hand that isn't a step falls back to the default.
+    const int lockAfter = settings.value("lockAfter").toInt(defaultLockAfter);
+    m_lockAfter = lockChoices().contains(lockAfter) ? lockAfter : defaultLockAfter;
+}
+
+void Preferences::setLockAfter(int minutes) {
+    if (!lockChoices().contains(minutes) || minutes == m_lockAfter)
+        return;
+    m_lockAfter = minutes;
+    emit lockAfterChanged();
+    save();
+}
+
+void Preferences::lockLater() {
+    const QList<int> choices = lockChoices();
+    const int at = choices.indexOf(m_lockAfter);
+    if (at + 1 < choices.size())
+        setLockAfter(choices.at(at + 1));
+}
+
+void Preferences::lockSooner() {
+    const QList<int> choices = lockChoices();
+    const int at = choices.indexOf(m_lockAfter);
+    if (at > 0)
+        setLockAfter(choices.at(at - 1));
 }
 
 void Preferences::setFontFamily(const QString &family) {
@@ -120,11 +145,12 @@ void Preferences::save() {
     const QJsonObject changes{
         {"font", m_fontFamily.isEmpty() ? QJsonValue() : QJsonValue(m_fontFamily)},
         {"fontSize", m_fontSize == defaultSize ? QJsonValue() : QJsonValue(m_fontSize)},
+        {"lockAfter", m_lockAfter == defaultLockAfter ? QJsonValue() : QJsonValue(m_lockAfter)},
     };
     QString error;
     const QString problem = Settings::update(m_settingsFile, changes, &error)
                                 ? QString()
-                                : tr("Couldn't save the font in %1: %2").arg(m_settingsFile, error);
+                                : tr("Couldn't save settings in %1: %2").arg(m_settingsFile, error);
     if (problem != m_saveError) {
         m_saveError = problem;
         emit saveErrorChanged();
