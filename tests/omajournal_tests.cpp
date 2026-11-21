@@ -962,6 +962,53 @@ private slots:
         QVERIFY(backend.lock());
     }
 
+    void backendPairsAndRemovesAgents() {
+        QTemporaryDir dir;
+        const QString journal = dir.filePath("journal"), keys = dir.filePath("agents");
+        Vault vault(dir.filePath("settings.json"), journal, Crypto::KdfLimits::minimum());
+        Backend backend(&vault);
+        backend.setAgentKeyDirectory(keys);
+        QSignalSpy created(&vault, &Vault::created);
+        vault.create("correct horse battery");
+        QTRY_COMPARE(created.size(), 1);
+        QTRY_VERIFY(!backend.loading());
+
+        QVERIFY(backend.pairAgent("Claude!").isEmpty());
+        QVERIFY(!backend.agentError().isEmpty());
+        const QString setup = backend.pairAgent("claude");
+        QVERIFY(setup.contains("claude mcp add --scope user omajournal"));
+        QVERIFY(backend.agentError().isEmpty());
+        QCOMPARE(backend.pairedAgents(), QStringList{"claude"});
+        QVERIFY(QFile::exists(Agents::keyFilePath(keys, "claude")));
+        QVERIFY(backend.pairAgent("claude").isEmpty());
+        QVERIFY(backend.agentError().contains("already paired"));
+
+        // Removing it makes its entries yours and takes back what was shared.
+        Inbox claude("claude", keys);
+        QString error;
+        const QString written = claude.write("From Claude\nNotes.", &error)->value("id").toString();
+        QTRY_VERIFY(backend.entries()->find(written));
+        QVERIFY(backend.openEntry(written));
+        QCOMPARE(backend.currentAuthor(), QString("claude"));
+        backend.newEntry();
+        backend.setText("Mine, shared");
+        QVERIFY(backend.shareWith("claude"));
+        const QString mine = backend.currentId();
+        QVERIFY(backend.openEntry(written));
+        QVERIFY(backend.removeAgent("claude"));
+        QCOMPARE(backend.pairedAgents(), QStringList());
+        QCOMPARE(backend.currentAuthor(), QString());
+        QCOMPARE(backend.currentOrigin(), QString("claude"));
+        QTRY_VERIFY(!backend.loading());
+        QTRY_COMPARE(backend.entries()->find(written)->origin, QString("claude"));
+        QVERIFY(!QFile::exists(Agents::keyFilePath(keys, "claude")));
+        QVERIFY(!QFile::exists(Agents::sharedPath(journal, "claude") + "/" + mine + ".oms"));
+        QVERIFY(!backend.removeAgent("claude"));
+        // A removed name can be paired again, with new keys.
+        QVERIFY(!backend.pairAgent("claude").isEmpty());
+        QVERIFY(backend.lock());
+    }
+
     void backendShowsAgentsEntriesAndTakesThemOver() {
         QTemporaryDir dir;
         const QString journal = dir.filePath("journal"), keys = dir.filePath("agents");
@@ -2202,6 +2249,8 @@ private slots:
         Vault vault(dir.filePath("settings.json"), dir.filePath("journal"), Crypto::KdfLimits::minimum());
         FakeLocation location;
         Backend backend(&vault, &location);
+        // Never the real ~/.config/omajournal/agents.
+        backend.setAgentKeyDirectory(dir.filePath("agents"));
         Preferences preferences(dir.filePath("settings.json"));
 
         QQmlApplicationEngine engine;
@@ -2504,6 +2553,8 @@ private slots:
         QTRY_VERIFY(shareMenu->property("visible").toBool());
         click(descendant(shareMenu->property("contentItem").value<QQuickItem *>(), "shareWith_claude"));
         QTRY_COMPARE(backend.currentSharedWith(), QStringList{"claude"});
+        // A closing menu still takes the keys, as it does for a person.
+        QTRY_VERIFY(!shareMenu->property("visible").toBool());
         QCOMPARE(Inbox("claude", keys).readShared(agentEntry, &error)->value("body").toString(),
                  QString("From Claude\nA summary, edited."));
         QTRY_VERIFY(!item("shareButton")->isVisible());
@@ -2512,6 +2563,36 @@ private slots:
         click(descendant(shared, "unshare_claude"));
         QTRY_COMPARE(backend.currentSharedWith(), QStringList());
         QVERIFY(!Inbox("claude", keys).readShared(agentEntry, &error));
+
+        // Settings pairs an agent and shows how to set it up, and removes one
+        // after asking.
+        QTest::keyClick(window, Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(settings->property("opened").toBool());
+        auto *settingsItem = settings->property("contentItem").value<QQuickItem *>();
+        QQuickItem *nameField = descendant(settingsItem, "agentNameField");
+        QVERIFY(nameField);
+        // Scrolled into view first, should the window be short.
+        click(nameField);
+        QTRY_VERIFY(nameField->hasActiveFocus());
+        typeText(window, "codex");
+        QTest::keyClick(window, Qt::Key_Return);
+        auto *setup = window->findChild<QObject *>("agentSetup");
+        QTRY_VERIFY(setup->property("opened").toBool());
+        // The test binary isn't on the PATH, so it's named by its full path.
+        QVERIFY(setup->property("text").toString().contains("mcp --as codex"));
+        QCOMPARE(backend.pairedAgents(), QStringList({"claude", "codex"}));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!setup->property("visible").toBool());
+        QTRY_VERIFY(settings->property("opened").toBool());
+        click(descendant(settingsItem, "removeAgent_codex"));
+        auto *confirm = window->findChild<QObject *>("confirmRemoveAgent");
+        QTRY_VERIFY(confirm->property("opened").toBool());
+        click(descendant(confirm->property("footer").value<QQuickItem *>(), "confirmRemoveButton"));
+        QTRY_COMPARE(backend.pairedAgents(), QStringList{"claude"});
+        QVERIFY(!QFile::exists(Agents::keyFilePath(keys, "codex")));
+        QTRY_VERIFY(!confirm->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!settings->property("visible").toBool());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QVERIFY(backend.lock());

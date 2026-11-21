@@ -17,5 +17,8 @@ bool isCommand(const QString &word);
 int run(const QStringList &arguments);
 // The commands, one per line, for usage text.
 QString summary();
+// How to set up an agent just paired: its host's MCP server and keeping it
+// out of the journal's files. Shown by `agents pair` and in Settings.
+QString agentSetup(const QString &name, const QString &journal);
 
 } // namespace Cli

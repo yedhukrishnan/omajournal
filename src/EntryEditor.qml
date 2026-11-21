@@ -420,33 +420,14 @@ FocusScope {
                     (a) => backend.currentSharedWith.indexOf(a) < 0)
                 text: qsTr("+ Share")
                 visible: backend.currentAuthor === "" && unshared.length > 0 && area.length > 0
-                onClicked: shareMenu.popup(shareButton, 0, shareButton.height)
-
-                Menu {
-                    id: shareMenu
-                    objectName: "shareMenu"
-                    // As wide as its longest item, so no agent's name is cut.
-                    width: {
-                        let widest = 0, padding = 0
-                        for (let i = 0; i < count; ++i) {
-                            const item = itemAt(i)
-                            widest = Math.max(item.contentItem.implicitWidth, widest)
-                            padding = Math.max(item.leftPadding + item.rightPadding, padding)
-                        }
-                        return widest + padding
-                    }
-                    Instantiator {
-                        model: shareButton.unshared
-                        delegate: MenuItem {
-                            required property string modelData
-                            objectName: "shareWith_" + modelData
-                            text: qsTr("Share with %1").arg(modelData)
-                            onTriggered: backend.shareWith(modelData)
-                        }
-                        onObjectAdded: (index, object) => shareMenu.insertItem(index, object)
-                        onObjectRemoved: (index, object) => shareMenu.removeItem(object)
-                    }
+                // Placed under the button but parented to the editor, so the
+                // button hiding itself once everything is shared can't
+                // interrupt the menu closing and bring it back with it.
+                onClicked: {
+                    const below = shareButton.mapToItem(root, 0, shareButton.height)
+                    shareMenu.popup(below.x, below.y)
                 }
+
             }
             Label {
                 objectName: "shareError"
@@ -554,6 +535,41 @@ FocusScope {
                     return qsTr("%Ln words", "", trimmed === "" ? 0 : trimmed.split(/\s+/).length)
                 }
             }
+        }
+    }
+
+    // Beside the editor rather than inside "+ Share", which hides itself once
+    // nothing is left to share: a menu whose parent hides while it closes
+    // comes back when the parent shows again.
+    Menu {
+        id: shareMenu
+        objectName: "shareMenu"
+        // As wide as its longest item, so no agent's name is cut.
+        width: {
+            let widest = 0, padding = 0
+            for (let i = 0; i < count; ++i) {
+                const item = itemAt(i)
+                widest = Math.max(item.contentItem.implicitWidth, widest)
+                padding = Math.max(item.leftPadding + item.rightPadding, padding)
+            }
+            return widest + padding
+        }
+        Instantiator {
+            model: shareButton.unshared
+            delegate: MenuItem {
+                required property string modelData
+                objectName: "shareWith_" + modelData
+                text: qsTr("Share with %1").arg(modelData)
+                // Sharing takes this item out of the menu, so the menu
+                // closes before it does.
+                onTriggered: {
+                    const agent = modelData
+                    shareMenu.close()
+                    Qt.callLater(() => backend.shareWith(agent))
+                }
+            }
+            onObjectAdded: (index, object) => shareMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => shareMenu.removeItem(object)
         }
     }
 

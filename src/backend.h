@@ -60,6 +60,8 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList currentSharedWith READ currentSharedWith NOTIFY metadataChanged)
     // Why the last share, unshare or refreshed copy failed; empty otherwise.
     Q_PROPERTY(QString shareError READ shareError NOTIFY metadataChanged)
+    // Why pairing or removing an agent in Settings failed; empty otherwise.
+    Q_PROPERTY(QString agentError READ agentError NOTIFY metadataChanged)
 
 public:
     enum SaveState { Saved, Unsaved, Failed };
@@ -94,6 +96,9 @@ public:
     QStringList pairedAgents() const;
     QStringList currentSharedWith() const;
     QString shareError() const { return m_shareError; }
+    QString agentError() const { return m_agentError; }
+    // Where agents' key files go; tests use their own.
+    void setAgentKeyDirectory(const QString &directory) { m_keyDirectory = directory; }
 
     // Starts an entry dated now. It is saved once it has text.
     Q_INVOKABLE void newEntry();
@@ -129,6 +134,12 @@ public:
     // back and deletes its copy. Only your own entries, with something in them.
     Q_INVOKABLE bool shareWith(const QString &agent);
     Q_INVOKABLE bool unshareWith(const QString &agent);
+    // Pairs an agent and returns how to set it up, or empty with agentError
+    // saying why it couldn't be paired.
+    Q_INVOKABLE QString pairAgent(const QString &name);
+    // Stops an agent: its entries become yours, and what you shared with it
+    // is taken back.
+    Q_INVOKABLE bool removeAgent(const QString &name);
 
     // Your entries from e/, and agents' from a/.
     struct JournalLoad {
@@ -208,5 +219,8 @@ private:
     std::optional<Pending> m_pending;
     QList<Agents::Paired> m_agents;
     QString m_shareError;
+    QString m_agentError;
+    QString m_keyDirectory = Agents::keyDirectory();
     void setShareError(const QString &error);
+    void setAgentError(const QString &error);
 };

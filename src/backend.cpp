@@ -6,6 +6,7 @@
 #include <QtConcurrent>
 
 #include "agents.h"
+#include "cli.h"
 #include "location.h"
 #include "markdownhighlighter.h"
 #include "vault.h"
@@ -406,6 +407,7 @@ bool Backend::lock(bool discardUnsaved) {
     m_inboxErrors.clear();
     m_agents.clear();
     m_shareError.clear();
+    m_agentError.clear();
     m_locatingFor.clear();
     m_locationError.clear();
     emit locationStateChanged();
@@ -476,6 +478,54 @@ bool Backend::unshareWith(const QString &agent) {
     m_agents = *list;
     m_shareError.clear();
     emit metadataChanged();
+    return true;
+}
+
+void Backend::setAgentError(const QString &error) {
+    if (error == m_agentError)
+        return;
+    m_agentError = error;
+    emit metadataChanged();
+}
+
+QString Backend::pairAgent(const QString &name) {
+    const auto key = m_vault->key();
+    if (!key)
+        return {};
+    QString error;
+    const auto list = Agents::pair(m_vault->path(), *key, name.trimmed(), m_keyDirectory, &error);
+    if (!list) {
+        setAgentError(error);
+        return {};
+    }
+    m_agents = *list;
+    m_agentError.clear();
+    emit metadataChanged();
+    return Cli::agentSetup(name.trimmed(), m_vault->path());
+}
+
+bool Backend::removeAgent(const QString &name) {
+    const auto key = m_vault->key();
+    if (!key)
+        return false;
+    QString error;
+    const auto list = Agents::remove(m_vault->path(), *key, name, m_keyDirectory, nullptr, &error);
+    if (!list) {
+        setAgentError(error);
+        return false;
+    }
+    m_agents = *list;
+    m_agentError.clear();
+    // The open entry, if it was the agent's, is yours now, as on disk.
+    for (Entry *entry : {&m_current, &m_saved}) {
+        if (entry->author == name) {
+            entry->origin = name;
+            entry->author.clear();
+            entry->revision = 0;
+        }
+    }
+    emit metadataChanged();
+    load();
     return true;
 }
 

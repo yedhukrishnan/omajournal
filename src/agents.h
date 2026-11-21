@@ -69,6 +69,16 @@ std::optional<QList<Paired>> readList(const QString &journal, const Crypto::Secr
 bool writeList(const QString &journal, const Crypto::SecretKey &masterKey, const QList<Paired> &list,
                QString *error = nullptr);
 
+// Pairs an agent: a key file of its own in keyDirectory, then a place in the
+// journal's list. A removed name can be paired again, with new keys.
+std::optional<QList<Paired>> pair(const QString &journal, const Crypto::SecretKey &masterKey, const QString &name,
+                                  const QString &keyDirectory, QString *error = nullptr);
+// Stops an agent: its entries become yours, whatever you shared with it is
+// taken back and its copies deleted, it's marked removed, and its key file
+// in keyDirectory goes. moved says how many entries became yours.
+std::optional<QList<Paired>> remove(const QString &journal, const Crypto::SecretKey &masterKey, const QString &name,
+                                    const QString &keyDirectory, int *moved = nullptr, QString *error = nullptr);
+
 // The signing key at the start of an .oma file, without checking anything.
 QByteArray signerOf(const QByteArray &file);
 

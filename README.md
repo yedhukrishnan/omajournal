@@ -113,6 +113,7 @@ omajournal agents pair claude
 ```
 
 That gives the agent a key of its own in `~/.config/omajournal/agents/` and prints how to set it up.
+Settings (Ctrl+,) does the same while the journal is open, under Agents, and removes agents too.
 For Claude Code, that's:
 
 1. Add the server, for every project:

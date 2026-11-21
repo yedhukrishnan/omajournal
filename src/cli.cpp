@@ -783,19 +783,8 @@ int agentsPair(const QStringList &arguments) {
                     + (QFileInfo::exists(keyPath) ? QString(".") : QString(", with its key on another computer."))
                     + " To pair it again, run omajournal agents remove " + name + " first.");
 
-    Agents::KeyFile key{name, path, Crypto::inboxKeyPair(master).publicKey,
-                        {Crypto::SecretKey::random(), Crypto::SecretKey::random()}};
-    // Revoked entries keep the name, so their old files are still refused.
-    list->append({name, Crypto::boxKeyPairFromSeed(key.keys.boxSeed).publicKey,
-                  Crypto::signPublicKey(key.keys.signSeed), QDateTime::currentDateTime(), false, {}, {}});
-    // The key file first: a list naming an agent with no key could only be
-    // undone with remove.
-    if (!Agents::writeKeyFile(keyPath, key, &error))
-        return fail("Couldn't write " + keyPath + ": " + error);
-    if (!Agents::writeList(path, master, *list, &error)) {
-        QFile::remove(keyPath);
-        return fail("Couldn't save the list of agents: " + error);
-    }
+    if (!Agents::pair(path, master, name, Agents::keyDirectory(), &error))
+        return fail(error);
     if (command.isJson()) {
         const QStringList server = serverCommand(name);
         print(QJsonObject{{"name", name},
@@ -889,28 +878,11 @@ int agentsRemove(const QStringList &arguments) {
     if (agent == list->end())
         return fail(name + " isn't paired with this journal.");
 
-    // Its entries move first, so a failure part way leaves it paired, with
-    // what moved already yours.
-    const EntryStore::LoadResult inbox = Agents::loadInbox(path, master);
-    int moved = 0;
-    for (const Entry &entry : inbox.entries) {
-        if (entry.author != name)
-            continue;
-        if (!Agents::takeOver(path, master, entry, &error))
-            return fail("Couldn't move " + name + "'s entry " + entry.id + ": " + error);
-        ++moved;
-    }
-    // Whatever was shared with it is taken back, and the copies go.
-    for (const QString &id : std::as_const(agent->shared))
-        agent->history << Agents::ShareEvent{EntryStore::now(), id, false};
-    agent->shared.clear();
-    agent->revoked = true;
-    if (!Agents::writeList(path, master, *list, &error))
-        return fail("Couldn't save the list of agents: " + error);
-    Agents::tidyShared(path, *list);
     const QString keyPath = Agents::keyFilePath(Agents::keyDirectory(), name);
-    const bool hadKey = QFileInfo::exists(keyPath);
-    if (hadKey && !QFile::remove(keyPath))
+    int moved = 0;
+    if (!Agents::remove(path, master, name, Agents::keyDirectory(), &moved, &error))
+        return fail(error);
+    if (QFileInfo::exists(keyPath))
         print(stderr, "Couldn't delete " + keyPath + ". Delete it yourself.");
     if (command.isJson()) {
         print(QJsonObject{{"name", name}, {"moved", moved}});
@@ -973,6 +945,8 @@ int openHelp(const QStringList &arguments) {
 } // namespace
 
 namespace Cli {
+
+QString agentSetup(const QString &name, const QString &journal) { return setupText(name, journal); }
 
 bool isCommand(const QString &word) {
     return QStringList{"new",  "list",   "search", "show", "export", "import",    "passwd",

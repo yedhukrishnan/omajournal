@@ -183,6 +183,79 @@ bool writeList(const QString &journal, const Crypto::SecretKey &masterKey, const
     return writePrivate(listPath(journal), Crypto::encryptFile(masterKey, text), error);
 }
 
+std::optional<QList<Paired>> pair(const QString &journal, const Crypto::SecretKey &masterKey, const QString &name,
+                                  const QString &keyDirectory, QString *error) {
+    if (!validName(name)) {
+        fail(error, QObject::tr("An agent's name is lower case letters, digits, _ and -, starting with a letter."));
+        return std::nullopt;
+    }
+    auto list = readList(journal, masterKey, error);
+    if (!list)
+        return std::nullopt;
+    if (std::any_of(list->begin(), list->end(), [&](const Paired &a) { return a.name == name && !a.revoked; })) {
+        fail(error, QObject::tr("%1 is already paired.").arg(name));
+        return std::nullopt;
+    }
+    const QString keyPath = keyFilePath(keyDirectory, name);
+    KeyFile key{name, journal, Crypto::inboxKeyPair(masterKey).publicKey,
+                {Crypto::SecretKey::random(), Crypto::SecretKey::random()}};
+    // Removed agents keep their place, so their old files are still refused.
+    list->append({name, Crypto::boxKeyPairFromSeed(key.keys.boxSeed).publicKey,
+                  Crypto::signPublicKey(key.keys.signSeed), QDateTime::currentDateTime(), false, {}, {}});
+    // The key file first: a list naming an agent with no key could only be
+    // undone by removing it.
+    QString problem;
+    if (!writeKeyFile(keyPath, key, &problem)) {
+        fail(error, QObject::tr("Couldn't write %1: %2").arg(keyPath, problem));
+        return std::nullopt;
+    }
+    if (!writeList(journal, masterKey, *list, &problem)) {
+        QFile::remove(keyPath);
+        fail(error, QObject::tr("Couldn't save the list of agents: %1").arg(problem));
+        return std::nullopt;
+    }
+    return list;
+}
+
+std::optional<QList<Paired>> remove(const QString &journal, const Crypto::SecretKey &masterKey, const QString &name,
+                                    const QString &keyDirectory, int *moved, QString *error) {
+    auto list = readList(journal, masterKey, error);
+    if (!list)
+        return std::nullopt;
+    const auto agent = std::find_if(list->begin(), list->end(),
+                                    [&](const Paired &a) { return a.name == name && !a.revoked; });
+    if (agent == list->end()) {
+        fail(error, QObject::tr("%1 isn't paired with this journal.").arg(name));
+        return std::nullopt;
+    }
+    // Its entries move first, so a failure part way leaves it paired, with
+    // what moved already yours.
+    int count = 0;
+    QString problem;
+    for (const Entry &entry : loadInbox(journal, masterKey).entries) {
+        if (entry.author != name)
+            continue;
+        if (!takeOver(journal, masterKey, entry, &problem)) {
+            fail(error, QObject::tr("Couldn't move %1's entry %2: %3").arg(name, entry.id, problem));
+            return std::nullopt;
+        }
+        ++count;
+    }
+    if (moved)
+        *moved = count;
+    for (const QString &id : std::as_const(agent->shared))
+        agent->history << ShareEvent{EntryStore::now(), id, false};
+    agent->shared.clear();
+    agent->revoked = true;
+    if (!writeList(journal, masterKey, *list, &problem)) {
+        fail(error, QObject::tr("Couldn't save the list of agents: %1").arg(problem));
+        return std::nullopt;
+    }
+    tidyShared(journal, *list);
+    QFile::remove(keyFilePath(keyDirectory, name));
+    return list;
+}
+
 QByteArray signerOf(const QByteArray &file) {
     return file.startsWith("OMA1") && file.size() >= 4 + publicKeySize ? file.mid(4, publicKeySize) : QByteArray();
 }
