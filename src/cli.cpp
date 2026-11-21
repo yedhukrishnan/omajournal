@@ -11,6 +11,8 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
+#include <QStandardPaths>
 #include <QTimeZone>
 #include <algorithm>
 #include <csignal>
@@ -22,8 +24,10 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include "agents.h"
 #include "entrymodel.h"
 #include "entrystore.h"
+#include "mcp.h"
 #include "searchmodel.h"
 #include "textfold.h"
 #include "vault.h"
@@ -230,8 +234,16 @@ OpenJournal openJournal(const QCommandLineParser &parser, bool loadEntries = tru
     if (!journal.error.isEmpty() || !loadEntries)
         return journal;
     EntryStore::LoadResult loaded = EntryStore::loadAll(journal.vault->entriesPath(), *journal.vault->key());
+    // Agents' entries too; one that's in e/ as well was taken over, and e/'s wins.
+    const EntryStore::LoadResult inbox = Agents::loadInbox(journal.vault->path(), *journal.vault->key());
+    QSet<QString> own;
+    for (const Entry &entry : loaded.entries)
+        own.insert(entry.id);
+    for (const Entry &entry : inbox.entries)
+        if (!own.contains(entry.id))
+            loaded.entries << entry;
     // An unreadable file is reported, not hidden, but the rest still load.
-    for (const QString &problem : loaded.errors)
+    for (const QString &problem : loaded.errors + inbox.errors)
         print(stderr, "Skipped " + problem);
     journal.entries = std::move(loaded.entries);
     std::sort(journal.entries.begin(), journal.entries.end(), [](const Entry &a, const Entry &b) {
@@ -256,10 +268,16 @@ QJsonValue locationJson(const Location &location) {
 }
 
 QJsonObject summaryJson(const Entry &entry) {
-    return {{"id", entry.id},
-            {"created", entry.created.toString(Qt::ISODate)},
-            {"title", EntryModel::title(entry.body)},
-            {"tags", QJsonArray::fromStringList(entry.allTags())}};
+    QJsonObject summary{{"id", entry.id},
+                        {"created", entry.created.toString(Qt::ISODate)},
+                        {"title", EntryModel::title(entry.body)},
+                        {"tags", QJsonArray::fromStringList(entry.allTags())}};
+    // Who wrote it, when it wasn't you.
+    if (!entry.author.isEmpty())
+        summary["author"] = entry.author;
+    if (!entry.origin.isEmpty())
+        summary["origin"] = entry.origin;
+    return summary;
 }
 
 QString summaryLine(const Entry &entry) {
@@ -268,6 +286,10 @@ QString summaryLine(const Entry &entry) {
     const QStringList tags = entry.allTags();
     if (!tags.isEmpty())
         line += "  #" + tags.join(" #");
+    if (!entry.author.isEmpty())
+        line += "  (by " + entry.author + ")";
+    else if (!entry.origin.isEmpty())
+        line += "  (from " + entry.origin + ")";
     return line;
 }
 
@@ -652,6 +674,278 @@ int passwd(const QStringList &arguments) {
     return 0;
 }
 
+// --- Agents ----------------------------------------------------------------
+
+// The folder as a person would type it: ~ for the home folder.
+QString homeRelative(const QString &path) {
+    const QString home = QDir::homePath();
+    if (path == home)
+        return "~";
+    return path.startsWith(home + "/") ? "~" + path.mid(home.size()) : path;
+}
+
+// How an agent's host should start the server: by name when that's this
+// binary on the PATH, else by its full path.
+QStringList serverCommand(const QString &name) {
+    const QString self = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+    const QString onPath = QFileInfo(QStandardPaths::findExecutable("omajournal")).canonicalFilePath();
+    return {onPath == self ? QString("omajournal") : self, "mcp", "--as", name};
+}
+
+QString shellQuote(const QStringList &words) {
+    QStringList quoted;
+    static const QRegularExpression plain("^[A-Za-z0-9_./~:=@%+-]+$");
+    for (const QString &word : words)
+        quoted << (plain.match(word).hasMatch() ? word : "'" + QString(word).replace("'", "'\\''") + "'");
+    return quoted.join(' ');
+}
+
+QString indented(const QString &text) {
+    QStringList lines = text.trimmed().split('\n');
+    for (QString &line : lines)
+        line = "    " + line;
+    return lines.join('\n');
+}
+
+// What to do next for the agent: its host's MCP setup, and keeping it out of
+// the journal's files. The commands are printed, never run: an agent's
+// settings are the user's to change.
+QString setupText(const QString &name, const QString &journal) {
+    const QStringList command = serverCommand(name);
+    const QString folder = homeRelative(journal);
+    QString text = "Paired " + name + " with the journal in " + folder + ".\n\n";
+    if (name == "claude") {
+        // Permission rules write absolute paths with //; the sandbox with /.
+        const QString rulePath = folder.startsWith('~') ? folder : "/" + folder;
+        QJsonObject permissions{
+            {"allow", QJsonArray{"mcp__omajournal__*"}},
+            {"deny", QJsonArray{"Read(" + rulePath + "/**)", "Edit(" + rulePath + "/**)",
+                                "Read(~/.config/omajournal/**)", "Edit(~/.config/omajournal/**)",
+                                "Bash(omajournal:*)"}}};
+        QJsonObject sandbox{{"enabled", true},
+                            {"failIfUnavailable", true},
+                            {"filesystem", QJsonObject{{"denyRead", QJsonArray{folder, "~/.config/omajournal"}}}}};
+        text += "Set up Claude Code:\n\n"
+                "1. Add the journal's MCP server, for every project:\n\n"
+              + indented(shellQuote(QStringList{"claude", "mcp", "add", "--scope", "user", "omajournal", "--"} + command))
+              + "\n\n"
+                "2. Let Claude use the journal's tools but not its files. Merge this into\n"
+                "   ~/.claude/settings.json:\n\n"
+              + indented(QString::fromUtf8(QJsonDocument(QJsonObject{{"permissions", permissions}}).toJson()))
+              + "\n\n"
+                "3. For the same rule on every command Claude runs (rules alone miss some, such as grep -r),\n"
+                "   turn on Claude Code's sandbox too. It applies to every project, and needs bubblewrap and\n"
+                "   socat; check it with /sandbox in Claude Code:\n\n"
+              + indented(QString::fromUtf8(QJsonDocument(QJsonObject{{"sandbox", sandbox}}).toJson()))
+              + "\n\n"
+                "The MCP server runs outside the sandbox, so it can still reach the journal for Claude.\n";
+    } else {
+        QJsonObject server{{"command", command.first()}, {"args", QJsonArray::fromStringList(command.mid(1))}};
+        text += "Add the journal's MCP server to " + name + ". Its command is:\n\n" + indented(shellQuote(command))
+              + "\n\nAgents that keep MCP servers in a JSON file take:\n\n"
+              + indented(QString::fromUtf8(
+                    QJsonDocument(QJsonObject{{"mcpServers", QJsonObject{{"omajournal", server}}}}).toJson()))
+              + "\n\nThen keep " + name + " out of " + folder
+              + " and ~/.config/omajournal, and stop it running omajournal itself, in whatever way it limits "
+                "files and commands. The MCP server needs neither.\n";
+    }
+    return text + "\nThen ask " + name + " to write an entry. The app shows which entries " + name + " wrote.";
+}
+
+int agentsPair(const QStringList &arguments) {
+    Command command("agents pair", "<name> [options]",
+                    "Let an agent write entries through omajournal mcp. Needs the passphrase.");
+    command.journalOptions();
+    command.json();
+    command.parser.process(arguments);
+    const QStringList names = command.parser.positionalArguments().mid(2);
+    if (names.size() != 1)
+        return fail("Give the agent's name, such as claude.");
+    const QString name = names.first();
+    if (!Agents::validName(name))
+        return fail("\"" + name + "\" can't be an agent's name: use lower case letters, digits, _ and -, "
+                    "starting with a letter.");
+    const QString keyPath = Agents::keyFilePath(Agents::keyDirectory(), name);
+
+    OpenJournal journal = openJournal(command.parser, false);
+    if (!journal.error.isEmpty())
+        return fail(journal.error);
+    const QString path = journal.vault->path();
+    const Crypto::SecretKey &master = *journal.vault->key();
+    QString error;
+    auto list = Agents::readList(path, master, &error);
+    if (!list)
+        return fail(error);
+    const auto existing = std::find_if(list->begin(), list->end(),
+                                       [&](const Agents::Paired &agent) { return agent.name == name && !agent.revoked; });
+    if (existing != list->end())
+        return fail(name + " is already paired"
+                    + (QFileInfo::exists(keyPath) ? QString(".") : QString(", with its key on another computer."))
+                    + " To pair it again, run omajournal agents remove " + name + " first.");
+
+    Agents::KeyFile key{name, path, Crypto::inboxKeyPair(master).publicKey,
+                        {Crypto::SecretKey::random(), Crypto::SecretKey::random()}};
+    // Revoked entries keep the name, so their old files are still refused.
+    list->append({name, Crypto::boxKeyPairFromSeed(key.keys.boxSeed).publicKey,
+                  Crypto::signPublicKey(key.keys.signSeed), QDateTime::currentDateTime(), false});
+    // The key file first: a list naming an agent with no key could only be
+    // undone with remove.
+    if (!Agents::writeKeyFile(keyPath, key, &error))
+        return fail("Couldn't write " + keyPath + ": " + error);
+    if (!Agents::writeList(path, master, *list, &error)) {
+        QFile::remove(keyPath);
+        return fail("Couldn't save the list of agents: " + error);
+    }
+    if (command.isJson()) {
+        const QStringList server = serverCommand(name);
+        print(QJsonObject{{"name", name},
+                          {"journal", path},
+                          {"mcp", QJsonObject{{"command", server.first()},
+                                              {"args", QJsonArray::fromStringList(server.mid(1))}}}});
+    } else {
+        print(stdout, setupText(name, path));
+    }
+    return 0;
+}
+
+// How many entries in a/ each signing key wrote.
+QHash<QByteArray, int> inboxCounts(const QString &journal) {
+    QHash<QByteArray, int> counts;
+    const QDir dir(Agents::inboxPath(journal));
+    for (const QFileInfo &info : dir.entryInfoList({"*.oma"}, QDir::Files)) {
+        QFile file(info.filePath());
+        if (file.open(QIODevice::ReadOnly))
+            ++counts[Agents::signerOf(file.read(64))];
+    }
+    return counts;
+}
+
+int agentsList(const QStringList &arguments) {
+    Command command("agents list", "[options]", "List the agents paired with the journal. Needs the passphrase.");
+    command.journalOptions();
+    command.json();
+    command.parser.process(arguments);
+    if (command.parser.positionalArguments().size() > 2)
+        return fail("agents list takes no arguments.");
+    OpenJournal journal = openJournal(command.parser, false);
+    if (!journal.error.isEmpty())
+        return fail(journal.error);
+    QString error;
+    const auto list = Agents::readList(journal.vault->path(), *journal.vault->key(), &error);
+    if (!list)
+        return fail(error);
+    const auto counts = inboxCounts(journal.vault->path());
+    QJsonArray agents;
+    for (const Agents::Paired &agent : *list) {
+        const int entries = counts.value(agent.signPublicKey);
+        const bool here = QFileInfo::exists(Agents::keyFilePath(Agents::keyDirectory(), agent.name));
+        if (command.isJson()) {
+            agents << QJsonObject{{"name", agent.name},
+                                  {"paired", agent.paired.toString(Qt::ISODate)},
+                                  {"removed", agent.revoked},
+                                  {"entries", entries},
+                                  {"keyOnThisComputer", here}};
+        } else if (agent.revoked) {
+            print(stdout, agent.name + "  removed");
+        } else {
+            print(stdout, agent.name + "  paired " + agent.paired.toString("yyyy-MM-dd") + "  "
+                              + (entries == 1 ? QString("1 entry") : QString("%1 entries").arg(entries))
+                              + (here ? "" : "  (key on another computer)"));
+        }
+    }
+    if (command.isJson())
+        print(QJsonObject{{"agents", agents}});
+    else if (list->isEmpty())
+        print(stdout, "No agents are paired. Pair one with omajournal agents pair <name>.");
+    return 0;
+}
+
+int agentsRemove(const QStringList &arguments) {
+    Command command("agents remove", "<name> [options]",
+                    "Stop an agent writing to the journal. Its entries become yours. Needs the passphrase.");
+    command.journalOptions();
+    command.json();
+    command.parser.process(arguments);
+    const QStringList names = command.parser.positionalArguments().mid(2);
+    if (names.size() != 1)
+        return fail("Give the agent's name.");
+    const QString name = names.first();
+
+    OpenJournal journal = openJournal(command.parser, false);
+    if (!journal.error.isEmpty())
+        return fail(journal.error);
+    const QString path = journal.vault->path();
+    const Crypto::SecretKey &master = *journal.vault->key();
+    QString error;
+    auto list = Agents::readList(path, master, &error);
+    if (!list)
+        return fail(error);
+    const auto agent = std::find_if(list->begin(), list->end(),
+                                    [&](const Agents::Paired &a) { return a.name == name && !a.revoked; });
+    if (agent == list->end())
+        return fail(name + " isn't paired with this journal.");
+
+    // Its entries move first, so a failure part way leaves it paired, with
+    // what moved already yours.
+    const EntryStore::LoadResult inbox = Agents::loadInbox(path, master);
+    int moved = 0;
+    for (const Entry &entry : inbox.entries) {
+        if (entry.author != name)
+            continue;
+        if (!Agents::takeOver(path, master, entry, &error))
+            return fail("Couldn't move " + name + "'s entry " + entry.id + ": " + error);
+        ++moved;
+    }
+    agent->revoked = true;
+    if (!Agents::writeList(path, master, *list, &error))
+        return fail("Couldn't save the list of agents: " + error);
+    const QString keyPath = Agents::keyFilePath(Agents::keyDirectory(), name);
+    const bool hadKey = QFileInfo::exists(keyPath);
+    if (hadKey && !QFile::remove(keyPath))
+        print(stderr, "Couldn't delete " + keyPath + ". Delete it yourself.");
+    if (command.isJson()) {
+        print(QJsonObject{{"name", name}, {"moved", moved}});
+    } else {
+        print(stdout, "Removed " + name + ". "
+                          + (moved == 1 ? QString("Its entry is yours now.")
+                                        : QString("Its %1 entries are yours now.").arg(moved)));
+        if (name == "claude")
+            print(stdout, "Take the server out of Claude Code with: claude mcp remove --scope user omajournal");
+    }
+    return 0;
+}
+
+int agentsCommand(const QStringList &arguments) {
+    const QString action = arguments.value(2);
+    if (action == "pair")
+        return agentsPair(arguments);
+    if (action == "list")
+        return agentsList(arguments);
+    if (action == "remove")
+        return agentsRemove(arguments);
+    if (action.isEmpty() || action == "--help" || action == "-h" || action == "help") {
+        print(stdout, "Usage: omajournal agents <pair|list|remove> [options]\n\n"
+                      "  pair <name>     Let an agent write entries through omajournal mcp\n"
+                      "  list            List the paired agents\n"
+                      "  remove <name>   Stop an agent writing; its entries become yours\n\n"
+                      "Each needs the passphrase. omajournal agents <action> --help for options.");
+        return action.isEmpty() ? 1 : 0;
+    }
+    return fail("omajournal agents: no action " + action + ". Use pair, list or remove.");
+}
+
+int mcp(const QStringList &arguments) {
+    Command command("mcp", "--as <name>",
+                    "Serve the journal to one paired agent over MCP on stdin and stdout. The agent's host starts "
+                    "this; it needs no passphrase, and reaches only that agent's own entries.");
+    command.parser.addOption({"as", "The agent's name, as it was paired.", "name"});
+    command.parser.process(arguments);
+    if (!command.parser.isSet("as") || !command.arguments().isEmpty())
+        return fail("Give the agent's name with --as, such as omajournal mcp --as claude.");
+    McpServer server(command.parser.value("as"));
+    return server.serve(stdin, stdout);
+}
+
 int help(const QStringList &arguments) {
     const QString topic = arguments.value(2);
     if (Cli::isCommand(topic) && topic != "help" && !topic.startsWith('-'))
@@ -672,8 +966,8 @@ int openHelp(const QStringList &arguments) {
 namespace Cli {
 
 bool isCommand(const QString &word) {
-    return QStringList{"new", "list", "search", "show", "export", "import", "passwd", "help", "--help", "-h",
-                       "--version", "-v"}
+    return QStringList{"new",  "list",   "search", "show", "export", "import",    "passwd",
+                       "agents", "mcp", "help", "--help", "-h", "--version", "-v"}
         .contains(word);
 }
 
@@ -688,6 +982,11 @@ QString summary() {
            "  export --decrypt <dir>    Write every entry, decrypted, into a folder\n"
            "  import <dir>              Add the .md files in a folder as entries\n"
            "  passwd                    Change the passphrase\n\n"
+           "Agents (omajournal agents --help):\n"
+           "  agents pair <name>        Let an agent write entries through MCP\n"
+           "  agents list               List the paired agents\n"
+           "  agents remove <name>      Stop an agent writing; its entries become yours\n"
+           "  mcp --as <name>           The MCP server an agent's host starts\n\n"
            "Each command takes --journal <dir> for another journal, and --passphrase-fd <n> to read the\n"
            "passphrase from a file descriptor instead of the terminal. Most take --json.";
 }
@@ -713,6 +1012,8 @@ int run(const QStringList &arguments) {
            : command == "show"   ? show(arguments)
            : command == "export" ? exportEntries(arguments)
            : command == "import" ? importEntries(arguments)
+           : command == "agents" ? agentsCommand(arguments)
+           : command == "mcp"    ? mcp(arguments)
                                  : passwd(arguments);
 }
 

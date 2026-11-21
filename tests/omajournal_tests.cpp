@@ -29,6 +29,7 @@
 #include "inbox.h"
 #include "location.h"
 #include "markdownhighlighter.h"
+#include "mcp.h"
 #include "preferences.h"
 #include "searchmodel.h"
 #include "textfold.h"
@@ -77,7 +78,7 @@ struct CliRun {
     int exitCode = -1;
     QByteArray out;
     QByteArray err;
-    QJsonObject json() const { return QJsonDocument::fromJson(out).object(); }
+    const QJsonObject json() const { return QJsonDocument::fromJson(out).object(); }
 };
 
 // Runs omajournal with HOME in home, so it reads neither the user's settings
@@ -158,6 +159,24 @@ bool ownerOnly(const QString &path) {
     const auto others = QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup | QFile::ReadOther
                       | QFile::WriteOther | QFile::ExeOther;
     return (QFile::permissions(path) & others) == 0;
+}
+
+// What one MCP tool call answered: its text, and whether it was an error.
+struct ToolAnswer {
+    QString text;
+    bool isError = true;
+    const QJsonObject json() const { return QJsonDocument::fromJson(text.toUtf8()).object(); }
+};
+
+ToolAnswer callTool(McpServer &server, const QString &tool, const QJsonObject &arguments = {}) {
+    const auto answer = server.handle(QJsonObject{{"jsonrpc", "2.0"},
+                                                  {"id", 7},
+                                                  {"method", "tools/call"},
+                                                  {"params", QJsonObject{{"name", tool}, {"arguments", arguments}}}});
+    if (!answer)
+        return {};
+    const QJsonObject result = answer->value("result").toObject();
+    return {result.value("content").toArray().first()["text"].toString(), result["isError"].toBool()};
 }
 
 // Answers location requests with what the test says, when it says.
@@ -601,6 +620,151 @@ private slots:
         loaded = Agents::loadInbox(journal, master);
         QCOMPARE(loaded.entries.size(), 0);
         QVERIFY(loaded.errors.join('\n').contains("which was removed"));
+    }
+
+    void mcpServesAnAgentItsOwnEntriesOnly() {
+        QTemporaryDir dir;
+        const QString journal = dir.filePath("journal"), keys = dir.filePath("agents");
+        QVERIFY(QDir().mkpath(journal));
+        QVERIFY(write(journal + "/journal.key", "{}"));
+        const Crypto::SecretKey master = Crypto::SecretKey::random();
+        McpServer server("claude", keys), codex("codex", keys);
+
+        // It speaks the client's protocol version when it knows it.
+        auto initialize = [&](const QString &version) {
+            return server.handle(QJsonObject{{"jsonrpc", "2.0"}, {"id", "init"}, {"method", "initialize"},
+                                             {"params", QJsonObject{{"protocolVersion", version}}}})
+                ->value("result").toObject();
+        };
+        QCOMPARE(initialize("2025-06-18")["protocolVersion"].toString(), QString("2025-06-18"));
+        QCOMPARE(initialize("1999-01-01")["protocolVersion"].toString(), McpServer::protocolVersions().last());
+        QVERIFY(initialize("2025-06-18")["instructions"].toString().contains("passphrase"));
+        QVERIFY(initialize("2025-06-18")["capabilities"].toObject().contains("tools"));
+
+        // Exactly six tools, and none takes a name.
+        const auto listed = server.handle(QJsonObject{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}});
+        QStringList names;
+        for (const QJsonValue &tool : listed->value("result")["tools"].toArray()) {
+            names << tool["name"].toString();
+            const QJsonObject properties = tool["inputSchema"]["properties"].toObject();
+            for (const QString &property : properties.keys())
+                QVERIFY2(property == "id" || property == "body", qPrintable(tool["name"].toString() + " " + property));
+        }
+        names.sort();
+        QCOMPARE(names, QStringList({"journal_delete", "journal_edit", "journal_list_mine", "journal_read_mine",
+                                     "journal_status", "journal_write"}));
+
+        // Before pairing, every tool says how to pair.
+        QCOMPARE(callTool(server, "journal_status").json()["paired"].toBool(), false);
+        ToolAnswer answer = callTool(server, "journal_write", {{"body", "Hello"}});
+        QVERIFY(answer.isError);
+        QVERIFY(answer.text.contains("omajournal agents pair claude"));
+
+        pairAgent(journal, master, "claude", keys);
+        pairAgent(journal, master, "codex", keys);
+        answer = callTool(server, "journal_write", {{"body", "# Notes\nFirst"}});
+        QVERIFY2(!answer.isError, qPrintable(answer.text));
+        const QString id = answer.json()["id"].toString();
+        QCOMPARE(callTool(server, "journal_list_mine").json()["entries"].toArray().first()["id"].toString(), id);
+        QVERIFY(!callTool(server, "journal_edit", {{"id", id}, {"body", "# Notes\nSecond"}}).isError);
+        QCOMPARE(callTool(server, "journal_read_mine", {{"id", id}}).json()["body"].toString(), QString("# Notes\nSecond"));
+        QCOMPARE(callTool(server, "journal_status").json()["entries"].toInt(), 1);
+        QVERIFY(callTool(codex, "journal_read_mine", {{"id", id}}).isError);
+        QVERIFY(callTool(codex, "journal_delete", {{"id", id}}).isError);
+        QVERIFY(callTool(server, "journal_read_mine", {{"id", 12}}).isError);
+        QVERIFY(callTool(server, "journal_write", {}).isError);
+        QCOMPARE(Agents::loadInbox(journal, master).entries.first().body, QString("# Notes\nSecond"));
+        QVERIFY(!callTool(server, "journal_delete", {{"id", id}}).isError);
+        QCOMPARE(Agents::loadInbox(journal, master).entries.size(), 0);
+
+        // Broken requests get JSON-RPC errors, and notifications no answer.
+        QCOMPARE(server.handleLine("{not json")->value("error")["code"].toInt(), -32700);
+        QCOMPARE(server.handleLine("[]")->value("error")["code"].toInt(), -32600);
+        QCOMPARE(server.handleLine(R"({"id":1,"method":"ping"})")->value("error")["code"].toInt(), -32600);
+        QVERIFY(!server.handleLine(R"({"jsonrpc":"2.0","method":"notifications/initialized"})"));
+        QCOMPARE(server.handleLine(R"({"jsonrpc":"2.0","id":3,"method":"resources/list"})")->value("error")["code"].toInt(),
+                 -32601);
+        QCOMPARE(server.handleLine(R"({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"journal_export"}})")
+                     ->value("error")["code"].toInt(),
+                 -32602);
+        QCOMPARE(server.handleLine(R"({"jsonrpc":"2.0","id":5,"method":"ping"})")->value("id").toInt(), 5);
+    }
+
+    void cliPairsAgentsAndServesThem() {
+        QTemporaryDir home;
+        const QString journal = home.filePath("journal");
+        QVERIFY(makeJournal(journal, "correct horse battery"));
+        const QByteArray passphrase = "correct horse battery\n";
+        const QString keyFile = home.filePath(".config/omajournal/agents/claude.key");
+
+        const CliRun pair = runCli(home.path(), {"agents", "pair", "claude", "--journal", journal}, passphrase);
+        QCOMPARE(pair.exitCode, 0);
+        QVERIFY2(pair.out.contains("claude mcp add --scope user omajournal -- "), pair.out.constData());
+        QVERIFY(pair.out.contains("mcp --as claude"));
+        QVERIFY(pair.out.contains("mcp__omajournal__*"));
+        QVERIFY(pair.out.contains("Read(~/journal/**)"));
+        QVERIFY(pair.out.contains("\"denyRead\""));
+        QVERIFY(QFileInfo::exists(keyFile));
+        QVERIFY(ownerOnly(keyFile));
+
+        const CliRun again = runCli(home.path(), {"agents", "pair", "claude", "--journal", journal}, passphrase);
+        QCOMPARE(again.exitCode, 1);
+        QVERIFY(again.err.contains("already paired"));
+        QCOMPARE(runCli(home.path(), {"agents", "pair", "Claude", "--journal", journal}, passphrase).exitCode, 1);
+        QCOMPARE(runCli(home.path(), {"agents", "pair", "codex", "--journal", journal}, "wrong passphrase\n").exitCode, 1);
+        const CliRun codex = runCli(home.path(), {"agents", "pair", "codex", "--journal", journal, "--json"}, passphrase);
+        QCOMPARE(codex.exitCode, 0);
+        QCOMPARE(codex.json()["mcp"]["args"].toArray(), QJsonArray({"mcp", "--as", "codex"}));
+
+        // The server over stdio, as an agent's host runs it.
+        const QByteArray requests =
+            R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}})"
+            "\n"
+            R"({"jsonrpc":"2.0","method":"notifications/initialized"})"
+            "\n"
+            R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})"
+            "\n"
+            R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"journal_write","arguments":{"body":"# From Claude\nWrote the tests."}}})"
+            "\n";
+        const CliRun served = runCli(home.path(), {"mcp", "--as", "claude"}, {}, requests);
+        QCOMPARE(served.exitCode, 0);
+        const QList<QByteArray> answers = served.out.trimmed().split('\n');
+        QCOMPARE(answers.size(), 3);
+        QCOMPARE(QJsonDocument::fromJson(answers[0]).object().value("id").toInt(), 1);
+        QCOMPARE(QJsonDocument::fromJson(answers[1]).object().value("result")["tools"].toArray().size(), 6);
+        const QJsonObject written = QJsonDocument::fromJson(answers[2]).object().value("result").toObject();
+        QVERIFY(!written["isError"].toBool());
+        const QString id = QJsonDocument::fromJson(written.value("content")[0]["text"].toString().toUtf8()).object()["id"].toString();
+        QVERIFY(Agents::validId(id));
+        QCOMPARE(runCli(home.path(), {"mcp"}).exitCode, 1);
+
+        CliRun listed = runCli(home.path(), {"agents", "list", "--journal", journal, "--json"}, passphrase);
+        QCOMPARE(listed.exitCode, 0);
+        QJsonArray agents = listed.json()["agents"].toArray();
+        QCOMPARE(agents.size(), 2);
+        QCOMPARE(agents.at(0)["name"].toString(), QString("claude"));
+        QCOMPARE(agents.at(0)["entries"].toInt(), 1);
+        QCOMPARE(agents.at(1)["entries"].toInt(), 0);
+        // Your own commands show it, as claude's.
+        const CliRun agentsEntry = runCli(home.path(), {"show", id, "--journal", journal, "--json"}, passphrase);
+        QCOMPARE(agentsEntry.exitCode, 0);
+        QCOMPARE(agentsEntry.json()["entry"]["author"].toString(), QString("claude"));
+
+        // Removing claude makes its entry yours and its key useless.
+        const CliRun removed = runCli(home.path(), {"agents", "remove", "claude", "--journal", journal}, passphrase);
+        QCOMPARE(removed.exitCode, 0);
+        QVERIFY(removed.out.contains("Its entry is yours now."));
+        QVERIFY(!QFileInfo::exists(keyFile));
+        QVERIFY(QFileInfo::exists(journal + "/e/" + id + ".omj"));
+        const CliRun shown = runCli(home.path(), {"show", id, "--journal", journal}, passphrase);
+        QCOMPARE(shown.exitCode, 0);
+        QVERIFY(shown.out.contains("origin: claude"));
+        listed = runCli(home.path(), {"agents", "list", "--journal", journal, "--json"}, passphrase);
+        agents = listed.json()["agents"].toArray();
+        QVERIFY(agents.at(0)["removed"].toBool());
+        QCOMPARE(runCli(home.path(), {"agents", "remove", "claude", "--journal", journal}, passphrase).exitCode, 1);
+        // Pairing it again gives it new keys.
+        QCOMPARE(runCli(home.path(), {"agents", "pair", "claude", "--journal", journal}, passphrase).exitCode, 0);
     }
 
     // --- The vault ----------------------------------------------------------
