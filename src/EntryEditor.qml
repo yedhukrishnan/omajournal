@@ -353,13 +353,6 @@ FocusScope {
                 text: backend.locationError
             }
 
-            SmallAction {
-                objectName: "addTagButton"
-                text: qsTr("+ Tag")
-                shortcut: "Ctrl+T"
-                visible: !root.adding
-                onClicked: root.startTag()
-            }
             // Agents the entry is shared with; × takes it back.
             Repeater {
                 model: backend.currentSharedWith
@@ -405,6 +398,13 @@ FocusScope {
             }
 
             SmallAction {
+                objectName: "addTagButton"
+                text: qsTr("+ Tag")
+                shortcut: "Ctrl+T"
+                visible: !root.adding
+                onClicked: root.startTag()
+            }
+            SmallAction {
                 objectName: "addLocationButton"
                 text: qsTr("+ Location")
                 shortcut: "Ctrl+G"
@@ -425,12 +425,22 @@ FocusScope {
                 Menu {
                     id: shareMenu
                     objectName: "shareMenu"
+                    // As wide as its longest item, so no agent's name is cut.
+                    width: {
+                        let widest = 0, padding = 0
+                        for (let i = 0; i < count; ++i) {
+                            const item = itemAt(i)
+                            widest = Math.max(item.contentItem.implicitWidth, widest)
+                            padding = Math.max(item.leftPadding + item.rightPadding, padding)
+                        }
+                        return widest + padding
+                    }
                     Instantiator {
                         model: shareButton.unshared
                         delegate: MenuItem {
                             required property string modelData
                             objectName: "shareWith_" + modelData
-                            text: qsTr("Let %1 read this entry").arg(modelData)
+                            text: qsTr("Share with %1").arg(modelData)
                             onTriggered: backend.shareWith(modelData)
                         }
                         onObjectAdded: (index, object) => shareMenu.insertItem(index, object)
