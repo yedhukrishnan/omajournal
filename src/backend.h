@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
+#include <QHash>
 #include <QObject>
 #include <QTimer>
 #include <optional>
@@ -63,6 +64,12 @@ class Backend : public QObject {
     // The agent that wrote a newer revision of the open entry than the one
     // showing, while you haven't said whether to show it; empty otherwise.
     Q_PROPERTY(QString newRevisionBy READ newRevisionBy NOTIFY metadataChanged)
+    // A sync tool's conflict copy of the open entry: {text, modified}, or
+    // empty when there's none.
+    Q_PROPERTY(QVariantMap currentConflict READ currentConflict NOTIFY metadataChanged)
+    // The open entry changed on disk (synced from another computer, or the
+    // command line) while it has edits here; saving waits until you choose.
+    Q_PROPERTY(bool changedElsewhere READ changedElsewhere NOTIFY metadataChanged)
     // Why pairing or removing an agent in Settings failed; empty otherwise.
     Q_PROPERTY(QString agentError READ agentError NOTIFY metadataChanged)
 
@@ -101,6 +108,8 @@ public:
     QString shareError() const { return m_shareError; }
     QString agentError() const { return m_agentError; }
     QString newRevisionBy() const { return m_newRevision ? m_newRevision->author : QString(); }
+    QVariantMap currentConflict() const;
+    bool changedElsewhere() const { return m_changedElsewhere.has_value(); }
     // Where agents' key files go; tests use their own.
     void setAgentKeyDirectory(const QString &directory) { m_keyDirectory = directory; }
 
@@ -142,6 +151,14 @@ public:
     // one showing, or keeps the one showing; editing keeps it too.
     Q_INVOKABLE void showNewRevision();
     Q_INVOKABLE void keepRevision();
+    // For a conflict copy: keep the open entry as it is and delete the copy,
+    // or take the copy's text in its place, save, and then delete the copy.
+    Q_INVOKABLE bool keepOwnCopy();
+    Q_INVOKABLE bool useConflictCopy();
+    // For a change made elsewhere: show it in place of your edits, or keep
+    // your edits and save them over it.
+    Q_INVOKABLE void showChangedVersion();
+    Q_INVOKABLE bool keepMyChanges();
     // Pairs an agent and returns how to set it up, or empty with agentError
     // saying why it couldn't be paired.
     Q_INVOKABLE QString pairAgent(const QString &name);
@@ -188,6 +205,11 @@ private:
     void refreshInlineTags();
     // Opens what lockKeepingUnsaved() kept, once the journal has loaded.
     void restorePending();
+    // e/ again after it changed: only files whose size or time changed are
+    // read, and the app's own saves are known already.
+    void rescanEntries();
+    void stampEntryFile(const QString &fileName);
+    const EntryStore::ConflictCopy *conflictForCurrent() const;
 
     Vault *m_vault;
     EntryModel m_entries;
@@ -228,6 +250,14 @@ private:
     QList<Agents::Paired> m_agents;
     // A newer revision of the open entry from its agent, waiting for you.
     std::optional<Entry> m_newRevision;
+    // e/, watched while the journal is open: each file's time and size as
+    // last read or written here, its conflict copies, and the open entry as
+    // changed elsewhere while it had edits here.
+    QFileSystemWatcher m_entriesWatcher;
+    QTimer m_entriesDelay;
+    QHash<QString, QPair<qint64, qint64>> m_stamps;
+    QList<EntryStore::ConflictCopy> m_conflicts;
+    std::optional<Entry> m_changedElsewhere;
     QString m_shareError;
     QString m_agentError;
     QString m_keyDirectory = Agents::keyDirectory();

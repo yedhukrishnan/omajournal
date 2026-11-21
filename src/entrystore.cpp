@@ -138,35 +138,57 @@ std::optional<Entry> parse(const QString &id, const QByteArray &bytes, QString *
     return entry;
 }
 
+QString conflictOf(const QString &fileName) {
+    static const QRegularExpression pattern("^([0-9a-f]{32})\\.sync-conflict-[^/]*\\.omj$");
+    const QRegularExpressionMatch match = pattern.match(fileName);
+    return match.hasMatch() ? match.captured(1) : QString();
+}
+
+std::optional<Entry> loadFile(const QString &path, const QString &id, const Crypto::SecretKey &key, QString *error) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = file.errorString();
+        return std::nullopt;
+    }
+    QString problem;
+    std::optional<QByteArray> plaintext = Crypto::decryptFile(key, file.readAll(), &problem);
+    std::optional<Entry> entry;
+    if (plaintext) {
+        entry = parse(id, *plaintext, &problem);
+        Crypto::wipe(*plaintext);
+    }
+    if (!entry) {
+        if (error)
+            *error = problem;
+        return std::nullopt;
+    }
+    // Whatever is in e/ is yours; an agent's name there says where it came from.
+    if (!entry->author.isEmpty() && entry->origin.isEmpty())
+        entry->origin = entry->author;
+    entry->author.clear();
+    entry->revision = 0;
+    return entry;
+}
+
 LoadResult loadAll(const QString &directory, const Crypto::SecretKey &key) {
     LoadResult result;
     const QDir dir(directory);
     for (const QFileInfo &info : dir.entryInfoList({"*" + suffix}, QDir::Files, QDir::Name)) {
-        // A copy a sync tool made (id.sync-conflict-....omj) still loads, as
-        // its own entry, so nothing in it is hidden.
-        const QString id = info.fileName().chopped(suffix.size());
-        QFile file(info.filePath());
-        if (!file.open(QIODevice::ReadOnly)) {
-            result.errors << info.fileName() + ": " + file.errorString();
-            continue;
-        }
+        // A sync tool's conflict copy goes with its entry; without one it
+        // loads as an entry of its own (id.sync-conflict-....omj), so
+        // nothing in it is hidden.
+        const QString of = conflictOf(info.fileName());
+        const bool conflict = !of.isEmpty() && dir.exists(of + suffix);
+        const QString id = conflict ? of : info.fileName().chopped(suffix.size());
         QString error;
-        std::optional<QByteArray> plaintext = Crypto::decryptFile(key, file.readAll(), &error);
-        std::optional<Entry> entry;
-        if (plaintext)
-            entry = parse(id, *plaintext, &error);
-        if (plaintext)
-            Crypto::wipe(*plaintext);
-        if (!entry) {
+        auto entry = loadFile(info.filePath(), id, key, &error);
+        if (!entry)
             result.errors << info.fileName() + ": " + error;
-            continue;
-        }
-        // Whatever is in e/ is yours; an agent's name there says where it came from.
-        if (!entry->author.isEmpty() && entry->origin.isEmpty())
-            entry->origin = entry->author;
-        entry->author.clear();
-        entry->revision = 0;
-        result.entries << *entry;
+        else if (conflict)
+            result.conflicts << ConflictCopy{info.fileName(), info.lastModified(), *entry};
+        else
+            result.entries << *entry;
     }
     return result;
 }

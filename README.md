@@ -60,7 +60,11 @@ The journal is a plain folder (`~/Journal` unless you chose another) that holds 
 so any tool can copy it without seeing what you wrote:
 
 - **Sync between machines:** [Syncthing](https://syncthing.net) works well. Every entry is its own
-  file, so two machines rarely touch the same one.
+  file, so two machines rarely touch the same one. The window follows what arrives while it's open.
+  If the entry you're editing changes on another machine, it asks which version to keep before saving
+  over either. If both machines changed an entry at once, Syncthing keeps the other one as a conflict
+  copy: the entry says so, shows the copy beside a choice of which to keep, and deletes nothing until
+  you choose.
 - **Backups:** [restic](https://restic.net) or borg keep snapshots, so a deleted or damaged entry can
   be brought back. Syncing alone copies a mistake everywhere.
 

@@ -15,6 +15,7 @@
         <file alias="SettingsPopup.qml">SettingsPopup.qml</file>
         <file alias="ShortcutsOverlay.qml">ShortcutsOverlay.qml</file>
         <file alias="AccentButton.qml">AccentButton.qml</file>
+        <file alias="Banner.qml">Banner.qml</file>
         <file alias="StrengthMeter.qml">StrengthMeter.qml</file>
         <file alias="omajournal.svg">../share/omajournal.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>

@@ -63,6 +63,11 @@ Backend::Backend(Vault *vault, LocationSource *location, QObject *parent)
     connect(&m_entries, &QAbstractItemModel::modelReset, this, refreshTags);
     connect(&m_entries, &QAbstractItemModel::dataChanged, this, refreshTags);
 
+    m_entriesDelay.setSingleShot(true);
+    m_entriesDelay.setInterval(300);
+    connect(&m_entriesWatcher, &QFileSystemWatcher::directoryChanged, &m_entriesDelay, qOverload<>(&QTimer::start));
+    connect(&m_entriesDelay, &QTimer::timeout, this, &Backend::rescanEntries);
+
     m_inboxDelay.setSingleShot(true);
     m_inboxDelay.setInterval(300);
     connect(&m_inboxWatcher, &QFileSystemWatcher::directoryChanged, &m_inboxDelay, qOverload<>(&QTimer::start));
@@ -95,6 +100,13 @@ Backend::Backend(Vault *vault, LocationSource *location, QObject *parent)
             if (!own.contains(entry.id))
                 result.own.entries << entry;
         m_entries.setEntries(std::move(result.own.entries));
+        m_conflicts = result.own.conflicts;
+        // What's in e/ now, so only later changes are read again.
+        m_stamps.clear();
+        for (const QFileInfo &info : QDir(m_vault->entriesPath()).entryInfoList({"*.omj"}, QDir::Files))
+            m_stamps.insert(info.fileName(), {info.lastModified().toMSecsSinceEpoch(), info.size()});
+        if (QDir(m_vault->entriesPath()).exists())
+            m_entriesWatcher.addPath(m_vault->entriesPath());
         emit loadingChanged();
         if (m_pending) {
             restorePending();
@@ -364,6 +376,11 @@ bool Backend::save() {
         setSaveState(Failed, tr("The journal is locked."));
         return false;
     }
+    // Saving now would overwrite the change made elsewhere unseen.
+    if (m_changedElsewhere) {
+        setSaveState(Failed, tr("It changed elsewhere too. Choose which to keep."));
+        return false;
+    }
     if (!m_current.author.isEmpty()) {
         // The first save of an agent's entry makes it yours.
         const auto taken = Agents::takeOver(m_vault->path(), *key, m_current, &error);
@@ -372,18 +389,22 @@ bool Backend::save() {
             return false;
         }
         m_current = *taken;
+        stampEntryFile(m_current.id + ".omj");
         m_entries.upsert(m_current);
         // Yours now: an agent's newer revision no longer applies.
         m_newRevision.reset();
         emit metadataChanged();
-    } else if (!EntryStore::save(m_vault->entriesPath(), *key, m_current, &error)) {
-        setSaveState(Failed, error);
-        return false;
-    } else if (!currentSharedWith().isEmpty()) {
+    } else {
+        if (!EntryStore::save(m_vault->entriesPath(), *key, m_current, &error)) {
+            setSaveState(Failed, error);
+            return false;
+        }
+        stampEntryFile(m_current.id + ".omj");
         // Agents it's shared with read the new text.
-        setShareError(Agents::refreshShared(m_vault->path(), *key, m_agents, m_current, &error)
-                          ? QString()
-                          : tr("An agent's copy couldn't be updated: %1").arg(error));
+        if (!currentSharedWith().isEmpty())
+            setShareError(Agents::refreshShared(m_vault->path(), *key, m_agents, m_current, &error)
+                              ? QString()
+                              : tr("An agent's copy couldn't be updated: %1").arg(error));
     }
     m_saved = m_current;
     m_currentIsNew = false;
@@ -413,6 +434,12 @@ bool Backend::lock(bool discardUnsaved) {
     m_inboxErrors.clear();
     m_agents.clear();
     m_newRevision.reset();
+    m_entriesDelay.stop();
+    if (!m_entriesWatcher.directories().isEmpty())
+        m_entriesWatcher.removePaths(m_entriesWatcher.directories());
+    m_stamps.clear();
+    m_conflicts.clear();
+    m_changedElsewhere.reset();
     m_shareError.clear();
     m_agentError.clear();
     m_locatingFor.clear();
@@ -486,6 +513,148 @@ bool Backend::unshareWith(const QString &agent) {
     m_shareError.clear();
     emit metadataChanged();
     return true;
+}
+
+void Backend::stampEntryFile(const QString &fileName) {
+    const QFileInfo info(m_vault->entriesPath() + "/" + fileName);
+    if (info.exists())
+        m_stamps.insert(fileName, {info.lastModified().toMSecsSinceEpoch(), info.size()});
+    else
+        m_stamps.remove(fileName);
+}
+
+void Backend::rescanEntries() {
+    const auto key = m_vault->key();
+    // A full load still running reads e/ itself, and stamps it after.
+    if (!key || m_load.isRunning())
+        return;
+    const QDir dir(m_vault->entriesPath());
+    QHash<QString, QPair<qint64, qint64>> now;
+    for (const QFileInfo &info : dir.entryInfoList({"*.omj"}, QDir::Files))
+        now.insert(info.fileName(), {info.lastModified().toMSecsSinceEpoch(), info.size()});
+    QStringList changed, removed;
+    for (auto it = now.cbegin(); it != now.cend(); ++it)
+        if (m_stamps.value(it.key(), {-1, -1}) != it.value())
+            changed << it.key();
+    for (auto it = m_stamps.cbegin(); it != m_stamps.cend(); ++it)
+        if (!now.contains(it.key()))
+            removed << it.key();
+    m_stamps = now;
+    if (changed.isEmpty() && removed.isEmpty())
+        return;
+
+    bool errorsChanged = false;
+    for (const QString &name : std::as_const(changed)) {
+        const QString of = EntryStore::conflictOf(name);
+        const bool conflict = !of.isEmpty() && now.contains(of + ".omj");
+        const QString id = conflict ? of : name.chopped(4);
+        QString error;
+        const auto entry = EntryStore::loadFile(dir.filePath(name), id, *key, &error);
+        if (!entry) {
+            m_loadErrors << name + ": " + error;
+            errorsChanged = true;
+            continue;
+        }
+        if (conflict) {
+            m_conflicts.removeIf([&](const EntryStore::ConflictCopy &c) { return c.file == name; });
+            m_conflicts << EntryStore::ConflictCopy{name, QFileInfo(dir.filePath(name)).lastModified(), *entry};
+            continue;
+        }
+        if (id != m_current.id) {
+            m_entries.upsert(*entry);
+            continue;
+        }
+        // The open entry: as saved here, it's nothing new. Without edits it
+        // shows the new version; with edits, you choose.
+        if (*entry == m_saved)
+            continue;
+        if (m_current == m_saved) {
+            m_entries.upsert(*entry);
+            setCurrent(*entry, false);
+        } else {
+            m_autosave.stop();
+            m_changedElsewhere = *entry;
+            setSaveState(Unsaved);
+        }
+    }
+    for (const QString &name : std::as_const(removed)) {
+        if (m_conflicts.removeIf([&](const EntryStore::ConflictCopy &c) { return c.file == name; }) > 0)
+            continue;
+        const QString id = name.chopped(4);
+        const Entry *entry = m_entries.find(id);
+        // Deleted elsewhere: it goes, unless it's open here, where saving
+        // writes it back.
+        if (entry && entry->author.isEmpty() && id != m_current.id)
+            m_entries.remove(id);
+    }
+    if (errorsChanged)
+        emit loadingChanged();
+    emit metadataChanged();
+    emit currentIndexChanged();
+}
+
+const EntryStore::ConflictCopy *Backend::conflictForCurrent() const {
+    if (m_current.id.isEmpty())
+        return nullptr;
+    for (const EntryStore::ConflictCopy &conflict : m_conflicts)
+        if (conflict.entry.id == m_current.id)
+            return &conflict;
+    return nullptr;
+}
+
+QVariantMap Backend::currentConflict() const {
+    const EntryStore::ConflictCopy *conflict = conflictForCurrent();
+    if (!conflict)
+        return {};
+    return {{"text", conflict->entry.body}, {"modified", conflict->modified}};
+}
+
+bool Backend::keepOwnCopy() {
+    const EntryStore::ConflictCopy *conflict = conflictForCurrent();
+    if (!conflict)
+        return false;
+    const QString file = conflict->file;
+    if (!QFile::remove(m_vault->entriesPath() + "/" + file) && QFile::exists(m_vault->entriesPath() + "/" + file))
+        return false;
+    m_conflicts.removeIf([&](const EntryStore::ConflictCopy &c) { return c.file == file; });
+    m_stamps.remove(file);
+    emit metadataChanged();
+    return true;
+}
+
+bool Backend::useConflictCopy() {
+    const EntryStore::ConflictCopy *conflict = conflictForCurrent();
+    if (!conflict)
+        return false;
+    const Entry copy = conflict->entry;
+    // Its text and what's set on it, under the open entry's id.
+    m_current.body = copy.body;
+    m_current.tags = copy.tags;
+    m_current.location = copy.location;
+    m_current.created = copy.created;
+    m_current.otherFrontMatter = copy.otherFrontMatter;
+    m_inlineTags = EntryStore::inlineTags(m_current.body);
+    emit metadataChanged();
+    emit currentChanged();
+    edited();
+    // The copy goes only once its text is safe in the entry.
+    return save() && keepOwnCopy();
+}
+
+void Backend::showChangedVersion() {
+    if (!m_changedElsewhere)
+        return;
+    const Entry entry = *m_changedElsewhere;
+    m_entries.upsert(entry);
+    setCurrent(entry, false);
+}
+
+bool Backend::keepMyChanges() {
+    if (!m_changedElsewhere)
+        return false;
+    m_changedElsewhere.reset();
+    emit metadataChanged();
+    return save();
 }
 
 void Backend::showNewRevision() {
@@ -568,12 +737,19 @@ void Backend::restorePending() {
     const Pending pending = std::move(*m_pending);
     m_pending.reset();
     emit savePendingChanged();
+    // If it changed elsewhere while locked, such as on another computer,
+    // saving would overwrite that unseen, so you choose instead.
+    std::optional<Entry> elsewhere;
+    if (const Entry *disk = m_entries.find(pending.saved.id);
+        disk && pending.saved.author.isEmpty() && !(*disk == pending.saved))
+        elsewhere = *disk;
     // Opened as it was last saved, then given back its edits, so it shows as
     // unsaved and the autosave tries again.
     m_entries.upsert(pending.saved);
     setCurrent(pending.saved, pending.isNew);
     m_current = pending.current;
     m_inlineTags = EntryStore::inlineTags(m_current.body);
+    m_changedElsewhere = elsewhere;
     emit metadataChanged();
     emit currentChanged();
     edited();
@@ -597,6 +773,7 @@ void Backend::setCurrent(const Entry &entry, bool isNew) {
     m_inlineTags = EntryStore::inlineTags(entry.body);
     m_shareError.clear();
     m_newRevision.reset();
+    m_changedElsewhere.reset();
     if (!m_locationError.isEmpty()) {
         m_locationError.clear();
         emit locationStateChanged();

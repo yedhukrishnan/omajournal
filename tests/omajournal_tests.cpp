@@ -962,6 +962,91 @@ private slots:
         QVERIFY(backend.lock());
     }
 
+    void backendFollowsChangesMadeElsewhere() {
+        QTemporaryDir dir;
+        Vault vault(dir.filePath("settings.json"), dir.filePath("journal"), Crypto::KdfLimits::minimum());
+        Backend backend(&vault);
+        QSignalSpy created(&vault, &Vault::created), unlocked(&vault, &Vault::unlocked);
+        vault.create("correct horse battery");
+        QTRY_COMPARE(created.size(), 1);
+        QTRY_VERIFY(!backend.loading());
+        backend.newEntry();
+        backend.setText("Mine");
+        QVERIFY(backend.save());
+        const QString id = backend.currentId();
+        const QString e = vault.entriesPath();
+        auto elsewhere = [&](const QString &fileId, const QString &body) {
+            Entry entry(fileId, EntryStore::now(), body);
+            QVERIFY(EntryStore::save(e, *vault.key(), entry));
+        };
+
+        // An entry written by the command line, or synced in, shows up.
+        const QString other = EntryStore::newId();
+        elsewhere(other, "From the command line");
+        QTRY_VERIFY(backend.entries()->find(other));
+        // Our own saves aren't news.
+        backend.setText("Mine, again");
+        QVERIFY(backend.save());
+        QTest::qWait(500);
+        QVERIFY(!backend.changedElsewhere());
+
+        // Changed elsewhere with nothing unsaved here: it shows the change.
+        elsewhere(id, "Changed on the laptop");
+        QTRY_COMPARE(backend.currentText(), QString("Changed on the laptop"));
+
+        // With edits here, nothing is saved over it until you choose.
+        backend.setText("Edited here");
+        elsewhere(id, "Changed on the laptop, again");
+        QTRY_VERIFY(backend.changedElsewhere());
+        QTest::qWait(1000);
+        QVERIFY(!backend.save());
+        QCOMPARE(EntryStore::loadFile(e + "/" + id + ".omj", id, *vault.key())->body,
+                 QString("Changed on the laptop, again"));
+        QVERIFY(backend.keepMyChanges());
+        QVERIFY(!backend.changedElsewhere());
+        QCOMPARE(EntryStore::loadFile(e + "/" + id + ".omj", id, *vault.key())->body, QString("Edited here"));
+        backend.setText("Edited here twice");
+        elsewhere(id, "Theirs");
+        QTRY_VERIFY(backend.changedElsewhere());
+        backend.showChangedVersion();
+        QCOMPARE(backend.currentText(), QString("Theirs"));
+        QCOMPARE(backend.saveState(), Backend::Saved);
+
+        // Deleted elsewhere, it goes.
+        QVERIFY(QFile::remove(e + "/" + other + ".omj"));
+        QTRY_VERIFY(!backend.entries()->find(other));
+
+        // A sync conflict's copy goes with its entry, not into the timeline.
+        const int count = backend.entries()->count();
+        elsewhere(id + ".sync-conflict-20261121-120000-ABCDEFG", "The other copy");
+        QTRY_COMPARE(backend.currentConflict().value("text").toString(), QString("The other copy"));
+        QCOMPARE(backend.entries()->count(), count);
+        QVERIFY(backend.keepOwnCopy());
+        QVERIFY(backend.currentConflict().isEmpty());
+        QVERIFY(!QFile::exists(e + "/" + id + ".sync-conflict-20261121-120000-ABCDEFG.omj"));
+        QCOMPARE(backend.currentText(), QString("Theirs"));
+
+        // Taking the other copy saves its text, then deletes it. A copy
+        // found at unlock is there too.
+        elsewhere(id + ".sync-conflict-20261121-130000-ABCDEFG", "The copy to keep");
+        QVERIFY(backend.lock());
+        vault.unlock("correct horse battery");
+        QTRY_COMPARE(unlocked.size(), 1);
+        QTRY_VERIFY(backend.entries()->find(id));
+        QCOMPARE(backend.entries()->count(), count);
+        QVERIFY(backend.openEntry(id));
+        QCOMPARE(backend.currentConflict().value("text").toString(), QString("The copy to keep"));
+        QVERIFY(backend.useConflictCopy());
+        QCOMPARE(backend.currentText(), QString("The copy to keep"));
+        QCOMPARE(backend.saveState(), Backend::Saved);
+        QCOMPARE(EntryStore::loadFile(e + "/" + id + ".omj", id, *vault.key())->body, QString("The copy to keep"));
+        QVERIFY(QDir(e).entryList({"*sync-conflict*"}).isEmpty());
+        // Without its entry, a copy is an entry of its own, so nothing is hidden.
+        elsewhere(EntryStore::newId() + ".sync-conflict-20261121-140000-ABCDEFG", "Orphan");
+        QTRY_COMPARE(backend.entries()->count(), count + 1);
+        QVERIFY(backend.lock());
+    }
+
     void backendPairsAndRemovesAgents() {
         QTemporaryDir dir;
         const QString journal = dir.filePath("journal"), keys = dir.filePath("agents");
@@ -2549,6 +2634,8 @@ private slots:
         QVERIFY(Inbox("claude", keys).edit(agentEntry, "From Claude\nA longer summary.", &error));
         QTRY_VERIFY(item("newRevisionBanner")->isVisible());
         QCOMPARE(backend.currentText(), QString("From Claude\nA summary."));
+        // The banner's row lays out its actions after it shows.
+        QTRY_VERIFY(item("showNewRevision")->x() > 0);
         click(item("showNewRevision"));
         QTRY_COMPARE(backend.currentText(), QString("From Claude\nA longer summary."));
         QTRY_VERIFY(!item("newRevisionBanner")->isVisible());
@@ -2616,6 +2703,24 @@ private slots:
         QTRY_VERIFY(!confirm->property("visible").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!settings->property("visible").toBool());
+
+        // A sync conflict's copy: a banner, the copy beside the choice, and
+        // taking it.
+        QVERIFY(backend.openEntry(agentEntry));
+        Entry conflictCopy(agentEntry + ".sync-conflict-20261121-120000-ABCDEFG", EntryStore::now(),
+                           "From Claude\nAs edited on the laptop.");
+        QVERIFY(EntryStore::save(vault.entriesPath(), *vault.key(), conflictCopy));
+        QTRY_VERIFY(item("conflictBanner")->isVisible());
+        QTRY_VERIFY(item("compareConflict")->x() > 0);
+        click(item("compareConflict"));
+        auto *conflictDialog = window->findChild<QObject *>("conflictDialog");
+        QTRY_VERIFY(conflictDialog->property("opened").toBool());
+        QCOMPARE(descendant(conflictDialog->property("contentItem").value<QQuickItem *>(), "conflictText")
+                     ->property("text").toString(),
+                 QString("From Claude\nAs edited on the laptop."));
+        click(descendant(conflictDialog->property("footer").value<QQuickItem *>(), "useConflictButton"));
+        QTRY_COMPARE(backend.currentText(), QString("From Claude\nAs edited on the laptop."));
+        QTRY_VERIFY(!item("conflictBanner")->isVisible());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QVERIFY(backend.lock());

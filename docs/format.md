@@ -9,6 +9,7 @@ All cryptography is [libsodium](https://doc.libsodium.org/).
 <journal>/
   journal.key     the master key, wrapped twice (JSON)
   e/<id>.omj      one encrypted file per entry
+  e/<id>.sync-conflict-*.omj  a sync tool's conflict copy of that entry, shown beside it
   agents.omj      the agents paired with the journal, encrypted like an entry
   a/<id>.oma      an entry an agent wrote, sealed to the journal and the agent
   a/<id>.gone     an empty marker: the agent's entry with this id is yours now

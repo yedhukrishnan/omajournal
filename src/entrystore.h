@@ -77,11 +77,27 @@ QStringList inlineTags(const QString &body);
 QByteArray serialize(const Entry &entry);
 std::optional<Entry> parse(const QString &id, const QByteArray &text, QString *error = nullptr);
 
+// A copy a sync tool left beside an entry when two computers changed it at
+// once, such as Syncthing's <id>.sync-conflict-<date>-<time>-<device>.omj.
+struct ConflictCopy {
+    QString file;       // its name in e/
+    QDateTime modified; // when the file last changed
+    Entry entry;        // its id is the entry it belongs to
+};
+// The id of the entry a conflict copy belongs to; empty for any other name.
+QString conflictOf(const QString &fileName);
+
 struct LoadResult {
     QList<Entry> entries;
+    // Conflict copies of entries that are there; one whose entry isn't
+    // loads as an entry of its own, so nothing in it is hidden.
+    QList<ConflictCopy> conflicts;
     // One line per file that couldn't be read, naming it.
     QStringList errors;
 };
+// One entry file, as loadAll reads it; the id is the one given.
+std::optional<Entry> loadFile(const QString &path, const QString &id, const Crypto::SecretKey &key,
+                              QString *error = nullptr);
 // Your entries, from e/. An author line in one (which only something holding
 // the master key could have written) is read as where it came from.
 LoadResult loadAll(const QString &directory, const Crypto::SecretKey &key);

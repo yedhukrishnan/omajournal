@@ -441,44 +441,63 @@ FocusScope {
         }
 
 
-        // An agent changed the open entry: shown only when you say, so the
-        // text doesn't change under you.
-        Rectangle {
+        // Questions about the open entry, above its text.
+        // An agent changed it: shown only when you say, so the text doesn't
+        // change under you.
+        Banner {
             objectName: "newRevisionBanner"
             Layout.fillWidth: true
             Layout.leftMargin: area.leftPadding
             Layout.rightMargin: Layout.leftMargin
             Layout.topMargin: 10
             visible: backend.newRevisionBy !== ""
-            implicitHeight: bannerRow.implicitHeight + 12
-            radius: Math.min(4, theme.radius)
-            color: "transparent"
-            border.color: theme.accent
-
-            RowLayout {
-                id: bannerRow
-                anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 6
-                spacing: 6
-                Label {
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    font.pixelSize: 12
-                    text: qsTr("%1 changed this entry. Editing it keeps what's showing and makes it yours.")
-                          .arg(backend.newRevisionBy)
-                }
-                SmallAction {
-                    objectName: "showNewRevision"
-                    text: qsTr("Show it")
-                    onClicked: backend.showNewRevision()
-                }
-                SmallAction {
-                    objectName: "keepRevision"
-                    text: qsTr("Keep this one")
-                    onClicked: backend.keepRevision()
-                }
+            text: qsTr("%1 changed this entry. Editing it keeps what's showing and makes it yours.")
+                  .arg(backend.newRevisionBy)
+            firstAction: qsTr("Show it")
+            firstName: "showNewRevision"
+            secondAction: qsTr("Keep this one")
+            secondName: "keepRevision"
+            onFirst: backend.showNewRevision()
+            onSecond: backend.keepRevision()
+        }
+        // It changed on disk while you were editing it here; nothing is
+        // saved over that until you choose.
+        Banner {
+            objectName: "changedElsewhereBanner"
+            Layout.fillWidth: true
+            Layout.leftMargin: area.leftPadding
+            Layout.rightMargin: Layout.leftMargin
+            Layout.topMargin: 10
+            visible: backend.changedElsewhere
+            text: qsTr("This entry changed elsewhere, such as on another computer, while you were editing it here.")
+            firstAction: qsTr("Show that version")
+            firstName: "showChangedVersion"
+            secondAction: qsTr("Keep mine")
+            secondName: "keepMyChanges"
+            onFirst: backend.showChangedVersion()
+            onSecond: backend.keepMyChanges()
+        }
+        // A sync tool left another copy of it; neither goes until you choose.
+        Banner {
+            objectName: "conflictBanner"
+            Layout.fillWidth: true
+            Layout.leftMargin: area.leftPadding
+            Layout.rightMargin: Layout.leftMargin
+            Layout.topMargin: 10
+            visible: backend.currentConflict.text !== undefined
+            text: {
+                translator.language
+                const when = backend.currentConflict.modified
+                return when === undefined ? ""
+                    : qsTr("Syncing left another copy of this entry, changed %1.")
+                      .arg(when.toLocaleString(Qt.locale(), Locale.ShortFormat))
             }
+            firstAction: qsTr("Compare")
+            firstName: "compareConflict"
+            secondAction: qsTr("Keep mine")
+            secondName: "keepOwnCopy"
+            onFirst: conflictDialog.open()
+            onSecond: backend.keepOwnCopy()
         }
 
         Item {
@@ -573,6 +592,67 @@ FocusScope {
                 text: {
                     const trimmed = area.text.trim()
                     return qsTr("%Ln words", "", trimmed === "" ? 0 : trimmed.split(/\s+/).length)
+                }
+            }
+        }
+    }
+
+    // The other copy a sync conflict left, beside the choice of which to keep.
+    Dialog {
+        id: conflictDialog
+        objectName: "conflictDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(680, parent.width - 48)
+        height: Math.min(520, parent.height - 48)
+        modal: true
+        title: qsTr("The other copy")
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+
+        ScrollView {
+            anchors.fill: parent
+            clip: true
+            TextArea {
+                objectName: "conflictText"
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.Wrap
+                textFormat: TextEdit.PlainText
+                text: backend.currentConflict.text !== undefined ? backend.currentConflict.text : ""
+                font: area.font
+                background: null
+            }
+        }
+
+        footer: DialogButtonBox {
+            Button {
+                text: qsTr("Cancel")
+                flat: true
+                Material.roundedScale: theme.radius
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            Button {
+                objectName: "keepMineButton"
+                text: qsTr("Keep mine")
+                flat: true
+                Material.roundedScale: theme.radius
+                onClicked: {
+                    conflictDialog.close()
+                    backend.keepOwnCopy()
+                }
+            }
+            Button {
+                objectName: "useConflictButton"
+                text: qsTr("Use this copy")
+                flat: true
+                Material.roundedScale: theme.radius
+                onClicked: {
+                    conflictDialog.close()
+                    backend.useConflictCopy()
                 }
             }
         }
