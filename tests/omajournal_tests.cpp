@@ -1,9 +1,11 @@
+#include <QClipboard>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QMimeData>
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -23,6 +25,7 @@
 
 #include "agents.h"
 #include "backend.h"
+#include "clipboardguard.h"
 #include "crypto.h"
 #include "entrymodel.h"
 #include "entrystore.h"
@@ -1482,6 +1485,19 @@ private slots:
         locker.setArmed(true);
         QTest::qWait(450);
         QCOMPARE(requested.size(), 1);
+    }
+
+    void clipboardCopiesAreMarkedAndClearedOnLock() {
+        QClipboard *clipboard = QGuiApplication::clipboard();
+        ClipboardGuard guard;
+        clipboard->setText("a line from the journal");
+        if (!clipboard->ownsClipboard())
+            QSKIP("This platform doesn't tell who owns the clipboard.");
+        QVERIFY(clipboard->mimeData()->hasFormat(ClipboardGuard::hintFormat));
+        QCOMPARE(clipboard->mimeData()->data(ClipboardGuard::hintFormat), QByteArray("secret"));
+        QCOMPARE(clipboard->text(), QString("a line from the journal"));
+        guard.clearOwned();
+        QCOMPARE(clipboard->text(), QString());
     }
 
     // --- The command line -----------------------------------------------------

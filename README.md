@@ -35,6 +35,9 @@ Setup > Language, all live.
   the screen locks, before the computer sleeps, and after 5 minutes without input (Settings, Ctrl+,
   changes that or turns it off). If the entry can't be saved when it locks by itself, it waits in
   memory and is saved once you unlock.
+- Text copied from the journal is marked secret, so Omarchy's clipboard history (which keeps copies on
+  disk) and other clipboard managers that honour the mark skip it. Locking clears the clipboard if it
+  still holds the journal's text.
 - Omajournal turns off core dumps, so a crash can't write your entries to disk, and other programs
   running as you can't read its memory.
 - **Not hidden:** how many entries there are, their sizes, and when files changed. The passphrase can't

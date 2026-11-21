@@ -11,6 +11,7 @@
 
 #include "backend.h"
 #include "cli.h"
+#include "clipboardguard.h"
 #include "crypto.h"
 #include "locker.h"
 #include "preferences.h"
@@ -99,7 +100,14 @@ int main(int argc, char *argv[]) {
         QMetaObject::invokeMethod(window, "autoLock");
     });
 
-    const auto followVault = [&] { locker.setArmed(!vault.locked()); };
+    // Copies stay out of clipboard histories, and off the clipboard once
+    // the journal locks.
+    ClipboardGuard clipboard;
+    const auto followVault = [&] {
+        locker.setArmed(!vault.locked());
+        if (vault.locked())
+            clipboard.clearOwned();
+    };
     followVault();
     QObject::connect(&vault, &Vault::stateChanged, &locker, followVault);
 
