@@ -406,6 +406,30 @@ private slots:
         QVERIFY(empty->plaintext.isEmpty());
     }
 
+    // --- Agents -------------------------------------------------------------
+
+    void entriesKeepWhoWroteThem() {
+        Entry agents(EntryStore::newId(), EntryStore::now(), "# Summary\nDone.");
+        agents.author = "claude";
+        agents.revision = 3;
+        QCOMPARE(*EntryStore::parse(agents.id, EntryStore::serialize(agents)), agents);
+        Entry mine = agents;
+        mine.author.clear();
+        mine.revision = 0;
+        mine.origin = "claude";
+        QCOMPARE(*EntryStore::parse(mine.id, EntryStore::serialize(mine)), mine);
+
+        // Whatever is in e/ is yours: an author line there says where it came from.
+        QTemporaryDir dir;
+        const Crypto::SecretKey master = Crypto::SecretKey::random();
+        QVERIFY(EntryStore::save(dir.path(), master, agents));
+        const auto loaded = EntryStore::loadAll(dir.path(), master);
+        QCOMPARE(loaded.entries.size(), 1);
+        QCOMPARE(loaded.entries.first().author, QString());
+        QCOMPARE(loaded.entries.first().origin, QString("claude"));
+        QCOMPARE(loaded.entries.first().revision, 0);
+    }
+
     // --- The vault ----------------------------------------------------------
 
     void vaultCreatesUnlocksAndRecovers() {

@@ -38,11 +38,20 @@ struct Entry {
     // Tags set on the entry itself; #tags in the body count too (allTags).
     QStringList tags;
     Location location;
+    // The agent that wrote it, for an entry still in a/; only the app's check
+    // of the agent's signature sets it. Empty for your own entries.
+    QString author;
+    // The agent an entry of yours came from: one you edited after an agent
+    // wrote it, or one moved over when the agent was removed.
+    QString origin;
+    // How many times the agent has written it, for an entry in a/.
+    int revision = 0;
 
     bool operator==(const Entry &other) const {
         return id == other.id && created == other.created && created.offsetFromUtc() == other.created.offsetFromUtc()
             && body == other.body && otherFrontMatter == other.otherFrontMatter && tags == other.tags
-            && location == other.location;
+            && location == other.location && author == other.author && origin == other.origin
+            && revision == other.revision;
     }
     // Nothing written and nothing set: a fresh page.
     bool isBlank() const { return body.isEmpty() && tags.isEmpty() && !location.valid; }
@@ -73,6 +82,8 @@ struct LoadResult {
     // One line per file that couldn't be read, naming it.
     QStringList errors;
 };
+// Your entries, from e/. An author line in one (which only something holding
+// the master key could have written) is read as where it came from.
 LoadResult loadAll(const QString &directory, const Crypto::SecretKey &key);
 bool save(const QString &directory, const Crypto::SecretKey &key, const Entry &entry, QString *error = nullptr);
 

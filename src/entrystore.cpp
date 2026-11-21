@@ -62,6 +62,10 @@ QStringList inlineTags(const QString &body) {
 
 QByteArray serialize(const Entry &entry) {
     QByteArray text = "---\ncreated: " + entry.created.toString(Qt::ISODate).toUtf8() + "\n";
+    if (!entry.author.isEmpty())
+        text += "author: " + entry.author.toUtf8() + "\nrevision: " + QByteArray::number(entry.revision) + "\n";
+    if (!entry.origin.isEmpty())
+        text += "origin: " + entry.origin.toUtf8() + "\n";
     if (!entry.tags.isEmpty())
         text += "tags: [" + entry.tags.join(", ").toUtf8() + "]\n";
     if (entry.location.valid)
@@ -116,6 +120,12 @@ std::optional<Entry> parse(const QString &id, const QByteArray &bytes, QString *
             // A line this version can't read is kept as it was.
             if (!entry.location.valid)
                 entry.otherFrontMatter << line;
+        } else if (line.startsWith("author:")) {
+            entry.author = line.mid(7).trimmed();
+        } else if (line.startsWith("origin:")) {
+            entry.origin = line.mid(7).trimmed();
+        } else if (line.startsWith("revision:")) {
+            entry.revision = line.mid(9).trimmed().toInt();
         } else {
             entry.otherFrontMatter << line;
         }
@@ -151,6 +161,11 @@ LoadResult loadAll(const QString &directory, const Crypto::SecretKey &key) {
             result.errors << info.fileName() + ": " + error;
             continue;
         }
+        // Whatever is in e/ is yours; an agent's name there says where it came from.
+        if (!entry->author.isEmpty() && entry->origin.isEmpty())
+            entry->origin = entry->author;
+        entry->author.clear();
+        entry->revision = 0;
         result.entries << *entry;
     }
     return result;
