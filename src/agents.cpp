@@ -9,6 +9,7 @@
 #include <QObject>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <functional>
 
 namespace Agents {
 
@@ -67,6 +68,7 @@ QString keyDirectory() { return QDir::homePath() + "/.config/omajournal/agents";
 QString keyFilePath(const QString &directory, const QString &name) { return directory + "/" + name + ".key"; }
 QString inboxPath(const QString &journal) { return journal + "/a"; }
 QString listPath(const QString &journal) { return journal + "/agents.omj"; }
+QString sharedPath(const QString &journal, const QString &name) { return journal + "/s/" + name; }
 
 std::optional<KeyFile> readKeyFile(const QString &path, QString *error) {
     QFile file(path);
@@ -143,6 +145,15 @@ std::optional<QList<Paired>> readList(const QString &journal, const Crypto::Secr
         agent.signPublicKey = unbase64(value["sign"]);
         agent.paired = QDateTime::fromString(value["paired"].toString(), Qt::ISODate);
         agent.revoked = value["revoked"].toBool();
+        for (const QJsonValue &id : value["shared"].toArray())
+            if (validId(id.toString()) && !agent.shared.contains(id.toString()))
+                agent.shared << id.toString();
+        for (const QJsonValue &line : value["history"].toArray())
+            agent.history << ShareEvent{QDateTime::fromString(line["at"].toString(), Qt::ISODate),
+                                        line["id"].toString(), line["action"].toString() == "share"};
+        // A removed agent reads nothing, whatever the file says.
+        if (agent.revoked)
+            agent.shared.clear();
         if (validName(agent.name) && agent.boxPublicKey.size() == publicKeySize
             && agent.signPublicKey.size() == publicKeySize)
             list << agent;
@@ -153,12 +164,20 @@ std::optional<QList<Paired>> readList(const QString &journal, const Crypto::Secr
 bool writeList(const QString &journal, const Crypto::SecretKey &masterKey, const QList<Paired> &list,
                QString *error) {
     QJsonArray agents;
-    for (const Paired &agent : list)
+    for (const Paired &agent : list) {
+        QJsonArray history;
+        for (const ShareEvent &event : agent.history)
+            history << QJsonObject{{"at", event.at.toString(Qt::ISODate)},
+                                   {"id", event.id},
+                                   {"action", event.shared ? "share" : "unshare"}};
         agents << QJsonObject{{"name", agent.name},
                               {"box", base64(agent.boxPublicKey)},
                               {"sign", base64(agent.signPublicKey)},
                               {"paired", agent.paired.toString(Qt::ISODate)},
-                              {"revoked", agent.revoked}};
+                              {"revoked", agent.revoked},
+                              {"shared", QJsonArray::fromStringList(agent.revoked ? QStringList() : agent.shared)},
+                              {"history", history}};
+    }
     const QByteArray text = QJsonDocument(QJsonObject{{"format", listFormat}, {"version", 1}, {"agents", agents}})
                                 .toJson();
     return writePrivate(listPath(journal), Crypto::encryptFile(masterKey, text), error);
@@ -239,6 +258,129 @@ std::optional<Entry> takeOver(const QString &journal, const Crypto::SecretKey &m
     QString ignored;
     writePrivate(inbox + "/" + entry.id + ".gone", {}, &ignored);
     return entry;
+}
+
+Entry sharedCopy(const Entry &entry) {
+    Entry copy(entry.id, entry.created, entry.body);
+    copy.tags = entry.tags;
+    return copy;
+}
+
+bool writeShared(const QString &journal, const Crypto::SecretKey &masterKey, const Paired &agent, const Entry &entry,
+                 QString *error) {
+    const QString folder = sharedPath(journal, agent.name);
+    if (!validName(agent.name) || !validId(entry.id) || !makePrivateFolder(journal + "/s", error)
+        || !makePrivateFolder(folder, error))
+        return false;
+    QByteArray plaintext = EntryStore::serialize(sharedCopy(entry));
+    const QByteArray file = Crypto::encryptSharedFile(Crypto::inboxKeyPair(masterKey), agent.boxPublicKey, entry.id,
+                                                      plaintext);
+    Crypto::wipe(plaintext);
+    if (file.isEmpty()) {
+        fail(error, QObject::tr("%1's key isn't one an entry can be shared with.").arg(agent.name));
+        return false;
+    }
+    return writePrivate(folder + "/" + entry.id + ".oms", file, error);
+}
+
+namespace {
+
+// The list with one agent changed, written back; nothing if it can't be.
+std::optional<QList<Paired>> changeAgent(const QString &journal, const Crypto::SecretKey &masterKey,
+                                         const QString &name, const std::function<void(Paired &)> &change,
+                                         QString *error) {
+    auto list = readList(journal, masterKey, error);
+    if (!list)
+        return std::nullopt;
+    const auto agent = std::find_if(list->begin(), list->end(), [&](const Paired &a) { return a.name == name; });
+    if (agent == list->end() || agent->revoked) {
+        fail(error, QObject::tr("%1 isn't a paired agent.").arg(name));
+        return std::nullopt;
+    }
+    change(*agent);
+    if (!writeList(journal, masterKey, *list, error))
+        return std::nullopt;
+    return list;
+}
+
+} // namespace
+
+std::optional<QList<Paired>> share(const QString &journal, const Crypto::SecretKey &masterKey, const QString &name,
+                                   const Entry &entry, QString *error) {
+    if (!validId(entry.id) || !entry.author.isEmpty()) {
+        fail(error, QObject::tr("Only your own entries can be shared."));
+        return std::nullopt;
+    }
+    auto list = changeAgent(journal, masterKey, name, [&](Paired &agent) {
+        if (agent.shared.contains(entry.id))
+            return;
+        agent.shared << entry.id;
+        agent.history << ShareEvent{EntryStore::now(), entry.id, true};
+    }, error);
+    if (!list)
+        return std::nullopt;
+    const auto agent = std::find_if(list->begin(), list->end(), [&](const Paired &a) { return a.name == name; });
+    // The grant is written; a copy that fails is written again on the next save.
+    if (!writeShared(journal, masterKey, *agent, entry, error))
+        return std::nullopt;
+    return list;
+}
+
+std::optional<QList<Paired>> unshare(const QString &journal, const Crypto::SecretKey &masterKey, const QString &name,
+                                     const QString &id, QString *error) {
+    if (!validId(id) || !validName(name)) {
+        fail(error, QObject::tr("That isn't an entry shared with %1.").arg(name));
+        return std::nullopt;
+    }
+    auto list = changeAgent(journal, masterKey, name, [&](Paired &agent) {
+        if (agent.shared.removeAll(id) > 0)
+            agent.history << ShareEvent{EntryStore::now(), id, false};
+    }, error);
+    if (!list)
+        return std::nullopt;
+    const QString copy = sharedPath(journal, name) + "/" + id + ".oms";
+    if (QFile::exists(copy) && !QFile::remove(copy)) {
+        fail(error, QObject::tr("Couldn't delete %1's copy of the entry.").arg(name));
+        return std::nullopt;
+    }
+    return list;
+}
+
+bool refreshShared(const QString &journal, const Crypto::SecretKey &masterKey, const QList<Paired> &list,
+                   const Entry &entry, QString *error) {
+    bool written = true;
+    for (const Paired &agent : list)
+        if (!agent.revoked && agent.shared.contains(entry.id))
+            written = writeShared(journal, masterKey, agent, entry, error) && written;
+    return written;
+}
+
+void tidyShared(const QString &journal, const QList<Paired> &list) {
+    QDir shared(journal + "/s");
+    if (!shared.exists())
+        return;
+    for (const QFileInfo &folder : shared.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden)) {
+        const auto agent = std::find_if(list.begin(), list.end(),
+                                        [&](const Paired &a) { return a.name == folder.fileName(); });
+        if (agent == list.end() || agent->revoked || !folder.isDir() || folder.isSymLink()) {
+            if (folder.isDir() && !folder.isSymLink())
+                QDir(folder.filePath()).removeRecursively();
+            else
+                QFile::remove(folder.filePath());
+            continue;
+        }
+        QDir copies(folder.filePath());
+        for (const QFileInfo &copy : copies.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)) {
+            const QString name = copy.fileName();
+            const bool granted = name.endsWith(".oms") && agent->shared.contains(name.chopped(4));
+            if (granted && copy.isFile() && !copy.isSymLink())
+                continue;
+            if (copy.isDir() && !copy.isSymLink())
+                QDir(copy.filePath()).removeRecursively();
+            else
+                QFile::remove(copy.filePath());
+        }
+    }
 }
 
 } // namespace Agents

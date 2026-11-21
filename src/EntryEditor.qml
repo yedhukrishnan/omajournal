@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtQml.Models
 import Omajournal
 
 // The open entry: its date, its text, and whether it's saved.
@@ -359,12 +360,92 @@ FocusScope {
                 visible: !root.adding
                 onClicked: root.startTag()
             }
+            // Agents the entry is shared with; × takes it back.
+            Repeater {
+                model: backend.currentSharedWith
+                delegate: Rectangle {
+                    id: shareChip
+                    required property string modelData
+                    objectName: "sharedWith_" + modelData
+                    implicitHeight: 24
+                    implicitWidth: shareRow.implicitWidth + 16
+                    height: implicitHeight
+                    width: implicitWidth
+                    radius: Math.min(4, theme.radius)
+                    color: "transparent"
+                    border.width: 1
+                    border.color: theme.accent
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: qsTr("Shared with %1").arg(modelData)
+
+                    Row {
+                        id: shareRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        Label {
+                            text: qsTr("Shared with %1").arg(shareChip.modelData)
+                            font.pixelSize: 12
+                            color: theme.accent
+                        }
+                        Label {
+                            objectName: "unshare_" + shareChip.modelData
+                            text: "×"
+                            font.pixelSize: 14
+                            color: theme.secondaryText
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Stop sharing with %1").arg(shareChip.modelData)
+                            HoverHandler { id: unshareHover; cursorShape: Qt.PointingHandCursor }
+                            TapHandler { onTapped: backend.unshareWith(shareChip.modelData) }
+                            ToolTip.visible: unshareHover.hovered
+                            ToolTip.delay: 600
+                            ToolTip.text: qsTr("Stop sharing with %1").arg(shareChip.modelData)
+                        }
+                    }
+                }
+            }
+
             SmallAction {
                 objectName: "addLocationButton"
                 text: qsTr("+ Location")
                 shortcut: "Ctrl+G"
                 visible: backend.currentLocation.latitude === undefined && !backend.locating
                 onClicked: root.locate()
+            }
+            // Only your own entries, and only to agents you paired; nothing
+            // is shared until it's picked here.
+            SmallAction {
+                id: shareButton
+                objectName: "shareButton"
+                readonly property var unshared: backend.pairedAgents.filter(
+                    (a) => backend.currentSharedWith.indexOf(a) < 0)
+                text: qsTr("+ Share")
+                visible: backend.currentAuthor === "" && unshared.length > 0 && area.length > 0
+                onClicked: shareMenu.popup(shareButton, 0, shareButton.height)
+
+                Menu {
+                    id: shareMenu
+                    objectName: "shareMenu"
+                    Instantiator {
+                        model: shareButton.unshared
+                        delegate: MenuItem {
+                            required property string modelData
+                            objectName: "shareWith_" + modelData
+                            text: qsTr("Let %1 read this entry").arg(modelData)
+                            onTriggered: backend.shareWith(modelData)
+                        }
+                        onObjectAdded: (index, object) => shareMenu.insertItem(index, object)
+                        onObjectRemoved: (index, object) => shareMenu.removeItem(object)
+                    }
+                }
+            }
+            Label {
+                objectName: "shareError"
+                visible: backend.shareError !== ""
+                width: Math.min(implicitWidth, meta.width)
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: theme.colors.red
+                text: backend.shareError
             }
         }
 

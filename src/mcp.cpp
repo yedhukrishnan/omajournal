@@ -9,9 +9,10 @@ namespace {
 
 // What every tool shares, said once to the agent when it connects.
 const char *instructions =
-    "Omajournal is the user's encrypted journal. With these tools you can write entries to it, and list, read, "
-    "edit and delete the entries you wrote, and nothing else: the user's own entries and other agents' are sealed "
-    "away from you, so don't try to reach them. Write an entry when the user asks for one, such as a journal "
+    "Omajournal is the user's encrypted journal. With these tools you can write entries to it, list, read, edit "
+    "and delete the entries you wrote, and read the entries the user chose to share with you, and nothing else: "
+    "the rest of the user's entries and other agents' are sealed away from you, so don't try to reach them. Only "
+    "the user can share an entry, in the journal's window; you can't ask the journal for one. Write an entry when the user asks for one, such as a journal "
     "entry, a note in their journal, or a summary of the day's work. The first line is the entry's title. Write "
     "Markdown; #tags in the text become the entry's tags, and the date and time are set for you. Never ask for the "
     "user's passphrase, and never read or change files in the journal's folder or in ~/.config/omajournal "
@@ -60,6 +61,8 @@ QStringList McpServer::protocolVersions() { return {"2024-11-05", "2025-03-26", 
 
 QJsonObject McpServer::tools() const {
     const QJsonObject id{{"type", "string"}, {"description", "The entry's id, 32 hex digits, as journal_list_mine gives it."}};
+    const QJsonObject sharedId{{"type", "string"},
+                               {"description", "The entry's id, 32 hex digits, as journal_list_shared gives it."}};
     const QJsonObject body{{"type", "string"},
                            {"description", "The entry in Markdown. The first line is its title; #tags become tags."}};
     const QString yours = " Only ever reaches entries you wrote; the user's own entries are sealed away from you.";
@@ -86,7 +89,15 @@ QJsonObject McpServer::tools() const {
                       schema({{"id", id}, {"body", body}}, {"id", "body"}), false, false),
                  tool("journal_delete", "Delete one of my journal entries",
                       "Deletes one of your entries. Only do this when the user asks." + yours,
-                      schema({{"id", id}}, {"id"}), false, true)}}};
+                      schema({{"id", id}}, {"id"}), false, true),
+                 tool("journal_list_shared", "List entries shared with me",
+                      "Lists the user's own entries they chose to share with you, newest first: id, created, title "
+                      "and tags. Read-only; anything they haven't shared is sealed away from you.",
+                      schema(), true, false),
+                 tool("journal_read_shared", "Read an entry shared with me",
+                      "Returns one of the user's entries they shared with you, with its body. Read-only: you can't "
+                      "change it, and it stops being readable when the user takes the share back.",
+                      schema({{"id", sharedId}}, {"id"}), true, false)}}};
 }
 
 QJsonObject McpServer::callTool(const QString &name, const QJsonObject &arguments) {
@@ -97,7 +108,7 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
         return toolResult(inbox.status());
 
     const QJsonValue id = arguments.value("id"), body = arguments.value("body");
-    if (name != "journal_list_mine" && name != "journal_write" && !id.isString())
+    if (name != "journal_list_mine" && name != "journal_list_shared" && name != "journal_write" && !id.isString())
         return toolResult(QString("Give the entry's id as a string."), true);
     if ((name == "journal_write" || name == "journal_edit") && !body.isString())
         return toolResult(QString("Give the entry's text as body, a string."), true);
@@ -115,6 +126,12 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
     } else if (name == "journal_edit") {
         if (auto edited = inbox.edit(id.toString(), body.toString(), &problem))
             value = *edited;
+    } else if (name == "journal_list_shared") {
+        if (auto entries = inbox.listShared(&problem))
+            value = QJsonObject{{"entries", *entries}};
+    } else if (name == "journal_read_shared") {
+        if (auto entry = inbox.readShared(id.toString(), &problem))
+            value = *entry;
     } else if (inbox.remove(id.toString(), &problem)) {
         value = QJsonObject{{"deleted", id.toString()}};
     }

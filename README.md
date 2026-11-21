@@ -104,7 +104,7 @@ AI agents such as Claude Code can write to the journal through a local
 [MCP](https://modelcontextprotocol.io) server, `omajournal mcp`. An agent can add entries, and list,
 read, edit and delete the ones it wrote. It can't read your entries or another agent's: each agent's
 entries are encrypted to the journal and to that agent only, and the agent never holds your passphrase
-or the key that opens your entries.
+or the key that opens your entries. It reads one of yours only when you share it.
 
 Pair an agent once, in your own terminal (it asks for your passphrase):
 
@@ -162,11 +162,17 @@ name in the timeline and the editor. **Editing an agent's entry makes it yours:*
 your own entries, the agent can no longer read or change it, and it keeps a dim "claude · now yours"
 mark.
 
+**Sharing an entry with an agent.** Nothing of yours is shared until you say so, one entry at a time:
+"+ Share" under an entry's date lists the agents you paired, and picking one lets it read that entry,
+read-only, through `journal_list_shared` and `journal_read_shared`. The agent gets the entry's text,
+date and tags, never where it was written. The copy follows your edits; × on "Shared with claude" takes
+it back and deletes the copy. Removing an agent takes back everything shared with it.
+
 | Command | Does |
 |---|---|
 | `omajournal agents pair NAME` | Give an agent a key and add it to the journal's list of agents |
-| `omajournal agents list` | List the agents, with how many entries each has |
-| `omajournal agents remove NAME` | Stop an agent writing; its entries become yours and its key is deleted |
+| `omajournal agents list` | List the agents, with how many entries each has and how many of yours are shared |
+| `omajournal agents remove NAME` | Stop an agent; its entries become yours, shares are taken back, and its key is deleted |
 
 Names are lower case, such as `claude`, `codex` or `gemini`, and each agent has its own. The list of
 agents is encrypted in the journal and syncs with it, so a pairing covers every computer the journal is

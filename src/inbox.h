@@ -8,9 +8,10 @@
 #include "agents.h"
 
 // What one paired agent can do with the journal, and nothing more: write
-// entries, and list, read, edit and delete the ones it wrote. It holds only
-// the agent's key file, never the master key or the passphrase, so it can't
-// open your entries or another agent's. The MCP server is built on it.
+// entries, list, read, edit and delete the ones it wrote, and read the ones
+// you shared with it. It holds only the agent's key file, never the master
+// key or the passphrase, so it can't open anything else of yours or another
+// agent's. The MCP server is built on it.
 class Inbox {
 public:
     // The agent's key file is <keyDirectory>/<name>.key.
@@ -34,9 +35,14 @@ public:
     // Replaces the body and adds one to the revision; {id, revision}.
     std::optional<QJsonObject> edit(const QString &id, const QString &body, QString *error);
     bool remove(const QString &id, QString *error);
+    // Your entries shared with this agent: [{id, created, title, tags}],
+    // newest first; and one of them, {id, created, tags, body}.
+    std::optional<QJsonArray> listShared(QString *error) const;
+    std::optional<QJsonObject> readShared(const QString &id, QString *error) const;
 
 private:
     std::optional<Entry> open(const QString &id, QString *error) const;
+    std::optional<Entry> openShared(const QString &id, QString *error) const;
     bool save(const Entry &entry, QString *error);
     bool checkBody(const QString &body, QString *error) const;
     QString filePath(const QString &id, const QString &suffix) const;

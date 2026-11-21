@@ -12,6 +12,7 @@ All cryptography is [libsodium](https://doc.libsodium.org/).
   agents.omj      the agents paired with the journal, encrypted like an entry
   a/<id>.oma      an entry an agent wrote, sealed to the journal and the agent
   a/<id>.gone     an empty marker: the agent's entry with this id is yours now
+  s/<name>/<id>.oms  a copy of one of your entries shared with an agent, for it alone
 ```
 
 `<id>` is 32 random hex digits. File names carry no dates or titles. Files are created readable by
@@ -65,7 +66,7 @@ it.
 
 - **The inbox keypair** is X25519 (`crypto_box_seed_keypair`), seeded with
   `crypto_kdf_derive_from_key(id = 1, context = "omj-inbx")` of the master key. Only its public half is
-  stored, in `journal.pub`.
+  stored, in each agent's key file.
 - **An agent's keys** are two 32-byte seeds: one for an X25519 keypair, one for an Ed25519 keypair
   (`crypto_sign_seed_keypair`).
 
@@ -96,13 +97,37 @@ An entry file (`OMJ1`, under the master key) whose plaintext is JSON:
   "version": 1,
   "agents": [
     { "name": "claude", "box": "<base64 X25519 public key>", "sign": "<base64 Ed25519 public key>",
-      "paired": "2026-11-21T12:00:00+05:30", "revoked": false }
+      "paired": "2026-11-21T12:00:00+05:30", "revoked": false,
+      "shared": ["<id>"],
+      "history": [ { "at": "2026-11-21T18:02:11+05:30", "id": "<id>", "action": "share" } ] }
   ]
 }
 ```
 
 Names are `[a-z][a-z0-9_-]{0,31}`. A removed agent stays in the list with `revoked: true`, so files it
-signed are still recognised and refused.
+signed are still recognised and refused. `shared` lists the entries the agent may read; a revoked
+agent's is always empty. `history` records every `share` and `unshare`, oldest first.
+
+## Shared entry files (`.oms`)
+
+Nothing of yours is shared with an agent until you share it, one entry at a time, in the window. A
+shared entry is copied to `s/<name>/<id>.oms`, which only that agent can open:
+
+| Bytes | Contents |
+|---|---|
+| 4 | `OMS1` |
+| 24 | nonce |
+| 80 | `crypto_box_easy` of the file key (32 bytes) and the entry's id (32 ASCII hex digits), from the journal's inbox secret key to the agent's X25519 public key |
+| 24 | `crypto_secretstream_xchacha20poly1305` header |
+| … | chunks, exactly as in `.omj` |
+
+The file key is 32 random bytes, new for every write. The box both hides the key from everyone but the
+agent and tells the agent the journal wrote it; the id inside must match the file's name, so a copy
+can't be passed off as another entry. The plaintext is the entry's front matter and body, with only
+`created` and `tags`: never its location, nor anything else in its front matter.
+
+Each save rewrites the copies of that entry. Unsharing deletes the copy, and removing an agent deletes
+its folder. When the journal is unlocked, every file under `s/` that no grant covers is deleted.
 
 ### An agent's key file
 

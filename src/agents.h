@@ -25,6 +25,8 @@ QString keyFilePath(const QString &directory, const QString &name);
 // The journal's folders for agent entries, and its list of paired agents.
 QString inboxPath(const QString &journal);
 QString listPath(const QString &journal);
+// s/<name>: the copies of your entries you shared with an agent.
+QString sharedPath(const QString &journal, const QString &name);
 
 // What an agent holds: its keys, the journal it was paired with, and that
 // journal's public key, which it seals every entry to.
@@ -38,6 +40,16 @@ std::optional<KeyFile> readKeyFile(const QString &path, QString *error = nullptr
 // Only the owner may read it, in a folder only the owner may open.
 bool writeKeyFile(const QString &path, const KeyFile &key, QString *error = nullptr);
 
+// One line of an agent's sharing history: an entry shared or unshared.
+struct ShareEvent {
+    QDateTime at;
+    QString id;
+    bool shared = true;
+    bool operator==(const ShareEvent &other) const {
+        return at == other.at && id == other.id && shared == other.shared;
+    }
+};
+
 // An agent in the journal's list. Removed agents stay, marked revoked, so
 // their old files are recognised and refused.
 struct Paired {
@@ -46,6 +58,10 @@ struct Paired {
     QByteArray signPublicKey;
     QDateTime paired;
     bool revoked = false;
+    // The ids of your entries it may read. Nothing is shared until you say.
+    QStringList shared;
+    // Every share and unshare, oldest first.
+    QList<ShareEvent> history;
 };
 // An empty list when there's no file yet; nothing when it can't be read.
 std::optional<QList<Paired>> readList(const QString &journal, const Crypto::SecretKey &masterKey,
@@ -65,5 +81,27 @@ EntryStore::LoadResult loadInbox(const QString &journal, const Crypto::SecretKey
 // In that order, so a stop in between leaves both copies, and e/ wins.
 std::optional<Entry> takeOver(const QString &journal, const Crypto::SecretKey &masterKey, Entry entry,
                               QString *error = nullptr);
+
+// --- Sharing your entries with an agent --------------------------------------
+
+// What an agent gets of an entry: its text, date and tags; never where it was
+// written, nor anything a later version keeps in its front matter.
+Entry sharedCopy(const Entry &entry);
+// Writes s/<name>/<id>.oms for an agent the entry is shared with.
+bool writeShared(const QString &journal, const Crypto::SecretKey &masterKey, const Paired &agent, const Entry &entry,
+                 QString *error = nullptr);
+// Grants an agent one entry, or takes it back: the list first, then the copy.
+// The list returned is the one now on disk.
+std::optional<QList<Paired>> share(const QString &journal, const Crypto::SecretKey &masterKey, const QString &name,
+                                   const Entry &entry, QString *error = nullptr);
+std::optional<QList<Paired>> unshare(const QString &journal, const Crypto::SecretKey &masterKey, const QString &name,
+                                     const QString &id, QString *error = nullptr);
+// After one of your entries is saved, every agent it's shared with gets the
+// new text.
+bool refreshShared(const QString &journal, const Crypto::SecretKey &masterKey, const QList<Paired> &list,
+                   const Entry &entry, QString *error = nullptr);
+// Deletes every copy no grant covers: a removed agent's, an unshared
+// entry's, or a file someone else put there.
+void tidyShared(const QString &journal, const QList<Paired> &list);
 
 } // namespace Agents

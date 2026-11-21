@@ -787,7 +787,7 @@ int agentsPair(const QStringList &arguments) {
                         {Crypto::SecretKey::random(), Crypto::SecretKey::random()}};
     // Revoked entries keep the name, so their old files are still refused.
     list->append({name, Crypto::boxKeyPairFromSeed(key.keys.boxSeed).publicKey,
-                  Crypto::signPublicKey(key.keys.signSeed), QDateTime::currentDateTime(), false});
+                  Crypto::signPublicKey(key.keys.signSeed), QDateTime::currentDateTime(), false, {}, {}});
     // The key file first: a list naming an agent with no key could only be
     // undone with remove.
     if (!Agents::writeKeyFile(keyPath, key, &error))
@@ -844,12 +844,15 @@ int agentsList(const QStringList &arguments) {
                                   {"paired", agent.paired.toString(Qt::ISODate)},
                                   {"removed", agent.revoked},
                                   {"entries", entries},
+                                  {"shared", int(agent.shared.size())},
                                   {"keyOnThisComputer", here}};
         } else if (agent.revoked) {
             print(stdout, agent.name + "  removed");
         } else {
             print(stdout, agent.name + "  paired " + agent.paired.toString("yyyy-MM-dd") + "  "
                               + (entries == 1 ? QString("1 entry") : QString("%1 entries").arg(entries))
+                              + (agent.shared.isEmpty() ? QString()
+                                                        : QString(", %1 of yours shared").arg(agent.shared.size()))
                               + (here ? "" : "  (key on another computer)"));
         }
     }
@@ -862,7 +865,8 @@ int agentsList(const QStringList &arguments) {
 
 int agentsRemove(const QStringList &arguments) {
     Command command("agents remove", "<name> [options]",
-                    "Stop an agent writing to the journal. Its entries become yours. Needs the passphrase.");
+                    "Stop an agent writing to the journal. Its entries become yours, and what you shared with it is "
+                    "taken back. Needs the passphrase.");
     command.journalOptions();
     command.json();
     command.parser.process(arguments);
@@ -896,9 +900,14 @@ int agentsRemove(const QStringList &arguments) {
             return fail("Couldn't move " + name + "'s entry " + entry.id + ": " + error);
         ++moved;
     }
+    // Whatever was shared with it is taken back, and the copies go.
+    for (const QString &id : std::as_const(agent->shared))
+        agent->history << Agents::ShareEvent{EntryStore::now(), id, false};
+    agent->shared.clear();
     agent->revoked = true;
     if (!Agents::writeList(path, master, *list, &error))
         return fail("Couldn't save the list of agents: " + error);
+    Agents::tidyShared(path, *list);
     const QString keyPath = Agents::keyFilePath(Agents::keyDirectory(), name);
     const bool hadKey = QFileInfo::exists(keyPath);
     if (hadKey && !QFile::remove(keyPath))

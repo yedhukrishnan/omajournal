@@ -7,6 +7,7 @@
 #include <QTimer>
 #include <optional>
 
+#include "agents.h"
 #include "entrymodel.h"
 #include "entrystore.h"
 #include "searchmodel.h"
@@ -53,6 +54,12 @@ class Backend : public QObject {
     // An entry that couldn't be saved when the journal locked by itself,
     // held in memory to be saved once it's unlocked again.
     Q_PROPERTY(bool savePending READ savePending NOTIFY savePendingChanged)
+    // The agents paired with the journal, by name, that entries can be
+    // shared with; and those the open entry is shared with.
+    Q_PROPERTY(QStringList pairedAgents READ pairedAgents NOTIFY metadataChanged)
+    Q_PROPERTY(QStringList currentSharedWith READ currentSharedWith NOTIFY metadataChanged)
+    // Why the last share, unshare or refreshed copy failed; empty otherwise.
+    Q_PROPERTY(QString shareError READ shareError NOTIFY metadataChanged)
 
 public:
     enum SaveState { Saved, Unsaved, Failed };
@@ -84,6 +91,9 @@ public:
     SaveState saveState() const { return m_saveState; }
     QString saveError() const { return m_saveError; }
     bool savePending() const { return m_pending.has_value(); }
+    QStringList pairedAgents() const;
+    QStringList currentSharedWith() const;
+    QString shareError() const { return m_shareError; }
 
     // Starts an entry dated now. It is saved once it has text.
     Q_INVOKABLE void newEntry();
@@ -115,11 +125,18 @@ public:
     // locks even when the open entry can't be saved, and keeps that entry
     // in memory, to open and save again after unlocking.
     Q_INVOKABLE void lockKeepingUnsaved();
+    // Lets a paired agent read the open entry (saved first), or takes that
+    // back and deletes its copy. Only your own entries, with something in them.
+    Q_INVOKABLE bool shareWith(const QString &agent);
+    Q_INVOKABLE bool unshareWith(const QString &agent);
 
     // Your entries from e/, and agents' from a/.
     struct JournalLoad {
         EntryStore::LoadResult own;
         EntryStore::LoadResult inbox;
+        // Nothing when agents.omj can't be read; the error says why.
+        std::optional<QList<Agents::Paired>> agents;
+        QString agentsError;
     };
 
     static QString textOf(QQuickTextDocument *document);
@@ -189,4 +206,7 @@ private:
         bool isNew = false;
     };
     std::optional<Pending> m_pending;
+    QList<Agents::Paired> m_agents;
+    QString m_shareError;
+    void setShareError(const QString &error);
 };

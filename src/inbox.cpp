@@ -48,6 +48,8 @@ QJsonObject Inbox::status() const {
     QString error;
     const auto entries = list(&error);
     status["entries"] = entries ? int(entries->size()) : 0;
+    const auto shared = listShared(&error);
+    status["shared"] = shared ? int(shared->size()) : 0;
     return status;
 }
 
@@ -208,4 +210,71 @@ bool Inbox::remove(const QString &id, QString *error) {
         return false;
     }
     return true;
+}
+
+std::optional<Entry> Inbox::openShared(const QString &id, QString *error) const {
+    if (!paired()) {
+        *error = m_problem;
+        return std::nullopt;
+    }
+    const QString notShared = "The user hasn't shared an entry with the id " + id
+                            + " with you. Only they can share one, in the journal's window.";
+    if (!Agents::validId(id)) {
+        *error = "\"" + id + "\" isn't an entry id: ids are 32 hex digits, as journal_list_shared gives them.";
+        return std::nullopt;
+    }
+    QFile file(Agents::sharedPath(m_key->journal, m_name) + "/" + id + ".oms");
+    if (!file.open(QIODevice::ReadOnly)) {
+        *error = notShared;
+        return std::nullopt;
+    }
+    QString cryptoError;
+    auto plaintext = Crypto::decryptSharedFile(file.readAll(), Crypto::boxKeyPairFromSeed(m_key->keys.boxSeed),
+                                               m_key->inboxPublicKey, id, &cryptoError);
+    if (!plaintext) {
+        *error = notShared;
+        return std::nullopt;
+    }
+    auto entry = EntryStore::parse(id, *plaintext, &cryptoError);
+    Crypto::wipe(*plaintext);
+    if (!entry) {
+        *error = "The shared entry can't be read: " + cryptoError;
+        return std::nullopt;
+    }
+    return entry;
+}
+
+std::optional<QJsonArray> Inbox::listShared(QString *error) const {
+    if (!paired()) {
+        *error = m_problem;
+        return std::nullopt;
+    }
+    QList<Entry> entries;
+    const QDir dir(Agents::sharedPath(m_key->journal, m_name));
+    for (const QFileInfo &info : dir.entryInfoList({"*.oms"}, QDir::Files, QDir::Name)) {
+        const QString id = info.fileName().chopped(4);
+        QString ignored;
+        if (Agents::validId(id))
+            if (auto entry = openShared(id, &ignored))
+                entries << *entry;
+    }
+    std::sort(entries.begin(), entries.end(),
+              [](const Entry &a, const Entry &b) { return a.created != b.created ? a.created > b.created : a.id < b.id; });
+    QJsonArray array;
+    for (const Entry &entry : entries)
+        array << QJsonObject{{"id", entry.id},
+                             {"created", entry.created.toString(Qt::ISODate)},
+                             {"title", EntryModel::title(entry.body)},
+                             {"tags", QJsonArray::fromStringList(entry.allTags())}};
+    return array;
+}
+
+std::optional<QJsonObject> Inbox::readShared(const QString &id, QString *error) const {
+    const auto entry = openShared(id.trimmed(), error);
+    if (!entry)
+        return std::nullopt;
+    return QJsonObject{{"id", entry->id},
+                       {"created", entry->created.toString(Qt::ISODate)},
+                       {"tags", QJsonArray::fromStringList(entry->allTags())},
+                       {"body", entry->body}};
 }

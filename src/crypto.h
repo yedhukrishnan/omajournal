@@ -110,4 +110,16 @@ struct AgentFile {
 std::optional<AgentFile> decryptAgentFile(const QByteArray &file, const BoxKeyPair &reader, bool asJournal,
                                           QString *error = nullptr);
 
+// --- Entries shared with an agent (docs/format.md, "Shared entry files") ----
+
+// An OMS1 file: an entry the journal shares with one agent. A fresh file key
+// and the entry's id are boxed from the journal's inbox key to the agent's,
+// so only that agent opens it, it can tell the journal wrote it, and a copy
+// can't stand in for another entry. Empty when a key isn't one.
+QByteArray encryptSharedFile(const BoxKeyPair &inbox, const QByteArray &agentPublicKey, const QString &id,
+                             const QByteArray &plaintext);
+std::optional<QByteArray> decryptSharedFile(const QByteArray &file, const BoxKeyPair &agent,
+                                            const QByteArray &inboxPublicKey, const QString &id,
+                                            QString *error = nullptr);
+
 } // namespace Crypto

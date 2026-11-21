@@ -81,6 +81,11 @@ Backend::Backend(Vault *vault, LocationSource *location, QObject *parent)
         JournalLoad result = m_load.result();
         m_loadErrors = result.own.errors;
         m_inboxErrors = result.inbox.errors;
+        m_agents = result.agents.value_or(QList<Agents::Paired>());
+        // Reading a/ reports an unreadable list too, when it has files.
+        if (!result.agents && !m_inboxErrors.contains("agents.omj: " + result.agentsError))
+            m_loadErrors << "agents.omj: " + result.agentsError;
+        emit metadataChanged();
         // An agent's entry that's in e/ too was taken over, and e/'s is yours.
         QSet<QString> own;
         for (const Entry &entry : result.own.entries)
@@ -115,7 +120,13 @@ void Backend::load() {
     const QString journal = m_vault->path();
     m_load.setProperty("generation", ++m_loadGeneration);
     m_load.setFuture(QtConcurrent::run([key, directory, journal] {
-        return JournalLoad{EntryStore::loadAll(directory, *key), Agents::loadInbox(journal, *key)};
+        JournalLoad result{EntryStore::loadAll(directory, *key), Agents::loadInbox(journal, *key), {}, {}};
+        result.agents = Agents::readList(journal, *key, &result.agentsError);
+        // Copies no grant covers go, such as a removed agent's; with no list
+        // to go by, nothing is touched.
+        if (result.agents)
+            Agents::tidyShared(journal, *result.agents);
+        return result;
     }));
     // a/ is made now if it isn't there, so it can be watched before any agent writes.
     const QString inbox = Agents::inboxPath(journal);
@@ -361,6 +372,11 @@ bool Backend::save() {
     } else if (!EntryStore::save(m_vault->entriesPath(), *key, m_current, &error)) {
         setSaveState(Failed, error);
         return false;
+    } else if (!currentSharedWith().isEmpty()) {
+        // Agents it's shared with read the new text.
+        setShareError(Agents::refreshShared(m_vault->path(), *key, m_agents, m_current, &error)
+                          ? QString()
+                          : tr("An agent's copy couldn't be updated: %1").arg(error));
     }
     m_saved = m_current;
     m_currentIsNew = false;
@@ -388,6 +404,8 @@ bool Backend::lock(bool discardUnsaved) {
     m_currentIsNew = false;
     m_loadErrors.clear();
     m_inboxErrors.clear();
+    m_agents.clear();
+    m_shareError.clear();
     m_locatingFor.clear();
     m_locationError.clear();
     emit locationStateChanged();
@@ -397,6 +415,67 @@ bool Backend::lock(bool discardUnsaved) {
     emit loadingChanged();
     setSaveState(Saved);
     m_vault->lock();
+    return true;
+}
+
+QStringList Backend::pairedAgents() const {
+    QStringList names;
+    for (const Agents::Paired &agent : m_agents)
+        if (!agent.revoked)
+            names << agent.name;
+    return names;
+}
+
+QStringList Backend::currentSharedWith() const {
+    QStringList names;
+    if (m_current.id.isEmpty())
+        return names;
+    for (const Agents::Paired &agent : m_agents)
+        if (!agent.revoked && agent.shared.contains(m_current.id))
+            names << agent.name;
+    return names;
+}
+
+void Backend::setShareError(const QString &error) {
+    if (error == m_shareError)
+        return;
+    m_shareError = error;
+    emit metadataChanged();
+}
+
+bool Backend::shareWith(const QString &agent) {
+    const auto key = m_vault->key();
+    if (!key || m_current.id.isEmpty() || !m_current.author.isEmpty() || m_current.isBlank()
+        || !pairedAgents().contains(agent))
+        return false;
+    // The agent gets what's saved, so it's saved first.
+    if (!save())
+        return false;
+    QString error;
+    const auto list = Agents::share(m_vault->path(), *key, agent, m_current, &error);
+    if (!list) {
+        setShareError(tr("Couldn't share the entry with %1: %2").arg(agent, error));
+        return false;
+    }
+    m_agents = *list;
+    m_shareError.clear();
+    emit metadataChanged();
+    return true;
+}
+
+bool Backend::unshareWith(const QString &agent) {
+    const auto key = m_vault->key();
+    if (!key || m_current.id.isEmpty() || !currentSharedWith().contains(agent))
+        return false;
+    QString error;
+    const auto list = Agents::unshare(m_vault->path(), *key, agent, m_current.id, &error);
+    if (!list) {
+        setShareError(tr("Couldn't stop sharing the entry with %1: %2").arg(agent, error));
+        return false;
+    }
+    m_agents = *list;
+    m_shareError.clear();
+    emit metadataChanged();
     return true;
 }
 
@@ -444,6 +523,7 @@ void Backend::setCurrent(const Entry &entry, bool isNew) {
     m_saved = entry;
     m_currentIsNew = isNew;
     m_inlineTags = EntryStore::inlineTags(entry.body);
+    m_shareError.clear();
     if (!m_locationError.isEmpty()) {
         m_locationError.clear();
         emit locationStateChanged();

@@ -152,7 +152,7 @@ Agents::KeyFile pairAgent(const QString &journal, const Crypto::SecretKey &maste
                         {Crypto::SecretKey::random(), Crypto::SecretKey::random()}};
     auto list = Agents::readList(journal, master).value_or(QList<Agents::Paired>());
     list.append({name, Crypto::boxKeyPairFromSeed(key.keys.boxSeed).publicKey,
-                 Crypto::signPublicKey(key.keys.signSeed), QDateTime::currentDateTime(), false});
+                 Crypto::signPublicKey(key.keys.signSeed), QDateTime::currentDateTime(), false, {}, {}});
     Agents::writeList(journal, master, list);
     Agents::writeKeyFile(Agents::keyFilePath(keyDirectory, name), key);
     return key;
@@ -626,6 +626,130 @@ private slots:
         QVERIFY(loaded.errors.join('\n').contains("which was removed"));
     }
 
+    void sharedFilesOpenOnlyForTheirAgentAndEntry() {
+        const Crypto::SecretKey master = Crypto::SecretKey::random();
+        const Crypto::BoxKeyPair inbox = Crypto::inboxKeyPair(master);
+        const Crypto::BoxKeyPair claude = Crypto::boxKeyPairFromSeed(Crypto::SecretKey::random());
+        const Crypto::BoxKeyPair codex = Crypto::boxKeyPairFromSeed(Crypto::SecretKey::random());
+        const QString id = EntryStore::newId(), other = EntryStore::newId();
+        const QByteArray text = Crypto::randomBytes(70000);
+        const QByteArray file = Crypto::encryptSharedFile(inbox, claude.publicKey, id, text);
+        QVERIFY(file.startsWith("OMS1"));
+        QString error;
+        QCOMPARE(Crypto::decryptSharedFile(file, claude, inbox.publicKey, id, &error).value_or(QByteArray()), text);
+        // Not another agent, not as another entry, not from another journal.
+        QVERIFY(!Crypto::decryptSharedFile(file, codex, inbox.publicKey, id));
+        QVERIFY(!Crypto::decryptSharedFile(file, claude, inbox.publicKey, other, &error));
+        QVERIFY(error.contains("another entry"));
+        const Crypto::BoxKeyPair elsewhere = Crypto::inboxKeyPair(Crypto::SecretKey::random());
+        QVERIFY(!Crypto::decryptSharedFile(file, claude, elsewhere.publicKey, id));
+        // An agent can't forge one from the journal for another agent.
+        QVERIFY(!Crypto::decryptSharedFile(Crypto::encryptSharedFile(claude, codex.publicKey, id, text), codex,
+                                           inbox.publicKey, id));
+        for (int at : {6, 40, 120, int(file.size()) - 1}) {
+            QByteArray damaged = file;
+            damaged[at] = char(damaged[at] ^ 1);
+            QVERIFY2(!Crypto::decryptSharedFile(damaged, claude, inbox.publicKey, id), qPrintable(QString::number(at)));
+        }
+        QVERIFY(Crypto::encryptSharedFile(inbox, "short", id, text).isEmpty());
+        QVERIFY(Crypto::encryptSharedFile(inbox, claude.publicKey, "../e/x", text).isEmpty());
+    }
+
+    void agentsGetOnlyWhatsSharedWithThem() {
+        QTemporaryDir dir;
+        const QString journal = dir.filePath("journal"), keys = dir.filePath("agents");
+        QVERIFY(QDir().mkpath(journal));
+        QVERIFY(write(journal + "/journal.key", "{}"));
+        const Crypto::SecretKey master = Crypto::SecretKey::random();
+        pairAgent(journal, master, "claude", keys);
+        pairAgent(journal, master, "codex", keys);
+        Inbox claude("claude", keys), codex("codex", keys);
+        QString error;
+
+        Entry entry(EntryStore::newId(), EntryStore::now(), "# Dinner\nWith friends #people");
+        entry.tags = {"evening"};
+        entry.location = {9.93, 76.26, 20, true};
+        entry.origin = "codex";
+        QVERIFY(claude.listShared(&error)->isEmpty());
+        QVERIFY(!claude.readShared(entry.id, &error));
+
+        auto list = Agents::share(journal, master, "claude", entry, &error);
+        QVERIFY2(list, qPrintable(error));
+        QCOMPARE(list->first().shared, QStringList{entry.id});
+        const QString copy = Agents::sharedPath(journal, "claude") + "/" + entry.id + ".oms";
+        QVERIFY(ownerOnly(copy));
+        QVERIFY(ownerOnly(Agents::sharedPath(journal, "claude")));
+        QVERIFY(ownerOnly(journal + "/s"));
+        // Its text, date and tags; never where it was written.
+        auto read = claude.readShared(entry.id, &error);
+        QVERIFY2(read, qPrintable(error));
+        QCOMPARE(read->value("body").toString(), entry.body);
+        QCOMPARE(read->value("tags").toArray(), QJsonArray({"evening", "people"}));
+        QVERIFY(!QJsonDocument(*read).toJson().contains("9.93"));
+        QCOMPARE(Agents::sharedCopy(entry).location.valid, false);
+        QCOMPARE(Agents::sharedCopy(entry).origin, QString());
+        QVERIFY(!codex.readShared(entry.id, &error));
+        QVERIFY(codex.listShared(&error)->isEmpty());
+        // Nor is it one of claude's own.
+        QVERIFY(!claude.read(entry.id, &error));
+        QVERIFY(!claude.edit(entry.id, "mine now", &error));
+
+        // Copied into another agent's folder, or under another id, it won't open.
+        QVERIFY(QDir().mkpath(Agents::sharedPath(journal, "codex")));
+        QVERIFY(QFile::copy(copy, Agents::sharedPath(journal, "codex") + "/" + entry.id + ".oms"));
+        QVERIFY(!codex.readShared(entry.id, &error));
+        const QString elsewhere = EntryStore::newId();
+        QVERIFY(QFile::copy(copy, Agents::sharedPath(journal, "claude") + "/" + elsewhere + ".oms"));
+        QVERIFY(!claude.readShared(elsewhere, &error));
+        QCOMPARE(claude.listShared(&error)->size(), 1);
+        // Tidying removes every copy no grant covers.
+        Agents::tidyShared(journal, *Agents::readList(journal, master));
+        QVERIFY(!QFile::exists(Agents::sharedPath(journal, "codex") + "/" + entry.id + ".oms"));
+        QVERIFY(!QFile::exists(Agents::sharedPath(journal, "claude") + "/" + elsewhere + ".oms"));
+        // Anything under s/ that isn't a paired agent's folder goes too.
+        QVERIFY(write(journal + "/s/stray", "x"));
+        QVERIFY(QDir().mkpath(journal + "/s/gemini"));
+        Agents::tidyShared(journal, *Agents::readList(journal, master));
+        QVERIFY(!QFile::exists(journal + "/s/stray"));
+        QVERIFY(!QFile::exists(journal + "/s/gemini"));
+        QVERIFY(QFile::exists(copy));
+
+        // Saving again updates the copy.
+        entry.body = "# Dinner\nWith friends, and dessert";
+        QVERIFY(Agents::refreshShared(journal, master, *Agents::readList(journal, master), entry, &error));
+        QCOMPARE(claude.readShared(entry.id, &error)->value("body").toString(), entry.body);
+
+        // Sharing twice is one grant; unsharing deletes the copy, and the
+        // history keeps both.
+        QVERIFY(Agents::share(journal, master, "claude", entry, &error));
+        list = Agents::unshare(journal, master, "claude", entry.id, &error);
+        QVERIFY2(list, qPrintable(error));
+        QVERIFY(list->first().shared.isEmpty());
+        QCOMPARE(list->first().history.size(), 2);
+        QVERIFY(list->first().history.first().shared);
+        QVERIFY(!list->first().history.last().shared);
+        QVERIFY(!QFile::exists(copy));
+        QVERIFY(!claude.readShared(entry.id, &error));
+        QCOMPARE(Agents::readList(journal, master)->first().history, list->first().history);
+
+        // Only your own entries, to paired agents, under real ids.
+        Entry agents = entry;
+        agents.author = "codex";
+        QVERIFY(!Agents::share(journal, master, "claude", agents, &error));
+        QVERIFY(!Agents::share(journal, master, "gemini", entry, &error));
+        QVERIFY(!Agents::unshare(journal, master, "claude", "../journal", &error));
+
+        // A removed agent's grants are gone, whatever the file says.
+        QVERIFY(Agents::share(journal, master, "claude", entry, &error));
+        auto revoked = *Agents::readList(journal, master);
+        revoked.first().revoked = true;
+        QVERIFY(Agents::writeList(journal, master, revoked));
+        QVERIFY(Agents::readList(journal, master)->first().shared.isEmpty());
+        Agents::tidyShared(journal, *Agents::readList(journal, master));
+        QVERIFY(!QFile::exists(Agents::sharedPath(journal, "claude")));
+        QVERIFY(!Agents::share(journal, master, "claude", entry, &error));
+    }
+
     void mcpServesAnAgentItsOwnEntriesOnly() {
         QTemporaryDir dir;
         const QString journal = dir.filePath("journal"), keys = dir.filePath("agents");
@@ -645,7 +769,7 @@ private slots:
         QVERIFY(initialize("2025-06-18")["instructions"].toString().contains("passphrase"));
         QVERIFY(initialize("2025-06-18")["capabilities"].toObject().contains("tools"));
 
-        // Exactly six tools, and none takes a name.
+        // Exactly eight tools, and none takes a name.
         const auto listed = server.handle(QJsonObject{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}});
         QStringList names;
         for (const QJsonValue &tool : listed->value("result")["tools"].toArray()) {
@@ -655,8 +779,8 @@ private slots:
                 QVERIFY2(property == "id" || property == "body", qPrintable(tool["name"].toString() + " " + property));
         }
         names.sort();
-        QCOMPARE(names, QStringList({"journal_delete", "journal_edit", "journal_list_mine", "journal_read_mine",
-                                     "journal_status", "journal_write"}));
+        QCOMPARE(names, QStringList({"journal_delete", "journal_edit", "journal_list_mine", "journal_list_shared",
+                                     "journal_read_mine", "journal_read_shared", "journal_status", "journal_write"}));
 
         // Before pairing, every tool says how to pair.
         QCOMPARE(callTool(server, "journal_status").json()["paired"].toBool(), false);
@@ -680,6 +804,19 @@ private slots:
         QCOMPARE(Agents::loadInbox(journal, master).entries.first().body, QString("# Notes\nSecond"));
         QVERIFY(!callTool(server, "journal_delete", {{"id", id}}).isError);
         QCOMPARE(Agents::loadInbox(journal, master).entries.size(), 0);
+
+        // An entry of the user's, once shared, can be read and not changed.
+        Entry yours(EntryStore::newId(), EntryStore::now(), "# Plans\nFor the week #work");
+        QVERIFY(callTool(server, "journal_read_shared", {{"id", yours.id}}).isError);
+        QVERIFY(Agents::share(journal, master, "claude", yours));
+        QCOMPARE(callTool(server, "journal_list_shared").json()["entries"].toArray().first()["title"].toString(),
+                 QString("Plans"));
+        QCOMPARE(callTool(server, "journal_read_shared", {{"id", yours.id}}).json()["body"].toString(), yours.body);
+        QCOMPARE(callTool(server, "journal_status").json()["shared"].toInt(), 1);
+        QVERIFY(callTool(server, "journal_edit", {{"id", yours.id}, {"body", "changed"}}).isError);
+        QVERIFY(callTool(server, "journal_delete", {{"id", yours.id}}).isError);
+        QVERIFY(callTool(codex, "journal_read_shared", {{"id", yours.id}}).isError);
+        QCOMPARE(callTool(codex, "journal_list_shared").json()["entries"].toArray().size(), 0);
 
         // Broken requests get JSON-RPC errors, and notifications no answer.
         QCOMPARE(server.handleLine("{not json")->value("error")["code"].toInt(), -32700);
@@ -735,7 +872,7 @@ private slots:
         const QList<QByteArray> answers = served.out.trimmed().split('\n');
         QCOMPARE(answers.size(), 3);
         QCOMPARE(QJsonDocument::fromJson(answers[0]).object().value("id").toInt(), 1);
-        QCOMPARE(QJsonDocument::fromJson(answers[1]).object().value("result")["tools"].toArray().size(), 6);
+        QCOMPARE(QJsonDocument::fromJson(answers[1]).object().value("result")["tools"].toArray().size(), 8);
         const QJsonObject written = QJsonDocument::fromJson(answers[2]).object().value("result").toObject();
         QVERIFY(!written["isError"].toBool());
         const QString id = QJsonDocument::fromJson(written.value("content")[0]["text"].toString().toUtf8()).object()["id"].toString();
@@ -769,6 +906,60 @@ private slots:
         QCOMPARE(runCli(home.path(), {"agents", "remove", "claude", "--journal", journal}, passphrase).exitCode, 1);
         // Pairing it again gives it new keys.
         QCOMPARE(runCli(home.path(), {"agents", "pair", "claude", "--journal", journal}, passphrase).exitCode, 0);
+    }
+
+    void backendSharesTheOpenEntry() {
+        QTemporaryDir dir;
+        const QString journal = dir.filePath("journal"), keys = dir.filePath("agents");
+        Vault vault(dir.filePath("settings.json"), journal, Crypto::KdfLimits::minimum());
+        Backend backend(&vault);
+        QSignalSpy created(&vault, &Vault::created), unlocked(&vault, &Vault::unlocked);
+        vault.create("correct horse battery");
+        QTRY_COMPARE(created.size(), 1);
+        QTRY_VERIFY(!backend.loading());
+        QCOMPARE(backend.pairedAgents(), QStringList());
+        pairAgent(journal, *vault.key(), "claude", keys);
+        // The list is read with the journal.
+        QVERIFY(backend.lock());
+        vault.unlock("correct horse battery");
+        QTRY_COMPARE(unlocked.size(), 1);
+        QTRY_VERIFY(!backend.loading());
+        QCOMPARE(backend.pairedAgents(), QStringList{"claude"});
+        Inbox claude("claude", keys);
+        QString error;
+
+        // A blank page can't be shared; an entry is saved before it is.
+        backend.newEntry();
+        QVERIFY(!backend.shareWith("claude"));
+        backend.setText("Shared thoughts");
+        QVERIFY(!backend.shareWith("gemini"));
+        QVERIFY(backend.shareWith("claude"));
+        QCOMPARE(backend.saveState(), Backend::Saved);
+        QCOMPARE(backend.currentSharedWith(), QStringList{"claude"});
+        const QString id = backend.currentId();
+        QCOMPARE(claude.readShared(id, &error)->value("body").toString(), QString("Shared thoughts"));
+
+        // Saving updates claude's copy; another entry isn't shared.
+        backend.setText("Shared thoughts, revised");
+        QVERIFY(backend.save());
+        QCOMPARE(claude.readShared(id, &error)->value("body").toString(), QString("Shared thoughts, revised"));
+        backend.newEntry();
+        QCOMPARE(backend.currentSharedWith(), QStringList());
+        backend.setText("Private");
+        QVERIFY(backend.save());
+        QCOMPARE(claude.listShared(&error)->size(), 1);
+
+        // It's remembered across a lock, and taken back on request.
+        QVERIFY(backend.lock());
+        vault.unlock("correct horse battery");
+        QTRY_COMPARE(unlocked.size(), 2);
+        QTRY_VERIFY(!backend.loading());
+        QVERIFY(backend.openEntry(id));
+        QCOMPARE(backend.currentSharedWith(), QStringList{"claude"});
+        QVERIFY(backend.unshareWith("claude"));
+        QCOMPARE(backend.currentSharedWith(), QStringList());
+        QVERIFY(!claude.readShared(id, &error));
+        QVERIFY(backend.lock());
     }
 
     void backendShowsAgentsEntriesAndTakesThemOver() {
@@ -2294,6 +2485,33 @@ private slots:
         backend.setText("From Claude\nA summary, edited.");
         QTRY_COMPARE(backend.saveState(), Backend::Saved);
         QTRY_COMPARE(chip->property("description").toString(), QString("Written by claude, now yours."));
+
+        // Sharing: an agent paired since the journal opened shows once it's
+        // unlocked again; picking it shares the entry, and × takes it back.
+        QVERIFY(backend.lock());
+        QTRY_VERIFY(item("unlockField") && item("unlockField")->hasActiveFocus());
+        typeText(window, "correct horse battery");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(item("journalView"));
+        QTRY_VERIFY(backend.entries()->find(agentEntry));
+        QVERIFY(backend.openEntry(agentEntry));
+        QTRY_VERIFY(item("shareButton") && item("shareButton")->isVisible());
+        // The chips before it go first in the row, once the Flow lays it out.
+        QTRY_VERIFY(item("shareButton")->x() > 0);
+        click(item("shareButton"));
+        auto *shareMenu = window->findChild<QObject *>("shareMenu");
+        QVERIFY(shareMenu);
+        QTRY_VERIFY(shareMenu->property("visible").toBool());
+        click(descendant(shareMenu->property("contentItem").value<QQuickItem *>(), "shareWith_claude"));
+        QTRY_COMPARE(backend.currentSharedWith(), QStringList{"claude"});
+        QCOMPARE(Inbox("claude", keys).readShared(agentEntry, &error)->value("body").toString(),
+                 QString("From Claude\nA summary, edited."));
+        QTRY_VERIFY(!item("shareButton")->isVisible());
+        QQuickItem *shared = nullptr;
+        QTRY_VERIFY((shared = descendant(item("entryMeta"), "sharedWith_claude")) && shared->isVisible());
+        click(descendant(shared, "unshare_claude"));
+        QTRY_COMPARE(backend.currentSharedWith(), QStringList());
+        QVERIFY(!Inbox("claude", keys).readShared(agentEntry, &error));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QVERIFY(backend.lock());

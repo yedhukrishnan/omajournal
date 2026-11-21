@@ -274,6 +274,11 @@ constexpr char agentMagic[] = "OMA1";
 constexpr int sealSize = SecretKey::size + crypto_box_SEALBYTES;
 constexpr int agentPrefixSize = magicSize + crypto_sign_PUBLICKEYBYTES + 2 * sealSize;
 
+constexpr char sharedMagic[] = "OMS1";
+constexpr int sharedIdSize = 32;
+constexpr int sharedBoxSize = SecretKey::size + sharedIdSize + crypto_box_MACBYTES;
+constexpr int sharedPrefixSize = magicSize + crypto_box_NONCEBYTES + sharedBoxSize;
+
 } // namespace
 
 QByteArray encryptFile(const SecretKey &masterKey, const QByteArray &plaintext) {
@@ -374,6 +379,53 @@ std::optional<AgentFile> decryptAgentFile(const QByteArray &file, const BoxKeyPa
         return std::nullopt;
     result.plaintext = std::move(*plaintext);
     return result;
+}
+
+QByteArray encryptSharedFile(const BoxKeyPair &inbox, const QByteArray &agentPublicKey, const QString &id,
+                             const QByteArray &plaintext) {
+    const QByteArray idBytes = id.toLatin1();
+    if (agentPublicKey.size() != crypto_box_PUBLICKEYBYTES || idBytes.size() != sharedIdSize)
+        return {};
+    const SecretKey key = SecretKey::random();
+    // The file key and the id, boxed together; the key never sits in a
+    // QByteArray, which nothing wipes.
+    unsigned char message[SecretKey::size + sharedIdSize];
+    std::memcpy(message, key.data(), SecretKey::size);
+    std::memcpy(message + SecretKey::size, idBytes.constData(), sharedIdSize);
+    const QByteArray nonce = randomBytes(crypto_box_NONCEBYTES);
+    QByteArray boxed(sharedBoxSize, Qt::Uninitialized);
+    const int failed = crypto_box_easy(reinterpret_cast<unsigned char *>(boxed.data()), message, sizeof message,
+                                       bytes(nonce), bytes(agentPublicKey), inbox.secretKey.data());
+    sodium_memzero(message, sizeof message);
+    if (failed != 0)
+        return {};
+    return QByteArray(sharedMagic, magicSize) + nonce + boxed + pushStream(key, plaintext);
+}
+
+std::optional<QByteArray> decryptSharedFile(const QByteArray &file, const BoxKeyPair &agent,
+                                            const QByteArray &inboxPublicKey, const QString &id, QString *error) {
+    if (file.size() < sharedPrefixSize + crypto_secretstream_xchacha20poly1305_HEADERBYTES
+        || !file.startsWith(sharedMagic) || inboxPublicKey.size() != crypto_box_PUBLICKEYBYTES) {
+        fail(error, QObject::tr("This isn't a shared entry file."));
+        return std::nullopt;
+    }
+    unsigned char message[SecretKey::size + sharedIdSize];
+    if (crypto_box_open_easy(message, bytes(file) + magicSize + crypto_box_NONCEBYTES, sharedBoxSize,
+                             bytes(file) + magicSize, bytes(inboxPublicKey), agent.secretKey.data())
+        != 0) {
+        fail(error, QObject::tr("The file wasn't shared by this journal, or not with you."));
+        return std::nullopt;
+    }
+    const bool sameId = id.toLatin1() == QByteArray(reinterpret_cast<const char *>(message) + SecretKey::size,
+                                                    sharedIdSize);
+    SecretKey key;
+    std::memcpy(key.data(), message, SecretKey::size);
+    sodium_memzero(message, sizeof message);
+    if (!sameId) {
+        fail(error, QObject::tr("The file is another entry's, so it may have been swapped."));
+        return std::nullopt;
+    }
+    return pullStream(key, file.constData() + sharedPrefixSize, file.size() - sharedPrefixSize, error);
 }
 
 } // namespace Crypto
