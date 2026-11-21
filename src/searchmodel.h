@@ -10,6 +10,8 @@
 class SearchModel : public QSortFilterProxyModel {
     Q_OBJECT
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY queryChanged)
+    // The query without its from: filter, for highlighting the words.
+    Q_PROPERTY(QString textQuery READ textQuery NOTIFY queryChanged)
     // Only entries carrying this tag, when set.
     Q_PROPERTY(QString tag READ tag WRITE setTag NOTIFY queryChanged)
     Q_PROPERTY(bool active READ active NOTIFY queryChanged)
@@ -22,7 +24,8 @@ public:
     void setQuery(const QString &query);
     QString tag() const { return m_tag; }
     void setTag(const QString &tag);
-    bool active() const { return !m_terms.isEmpty() || !m_tag.isEmpty(); }
+    QString textQuery() const { return m_textQuery; }
+    bool active() const { return !m_terms.isEmpty() || !m_tag.isEmpty() || !m_from.isEmpty(); }
     int count() const { return rowCount(); }
 
     QVariant data(const QModelIndex &index, int role) const override;
@@ -43,6 +46,10 @@ private:
     QString folded(const QString &id, const QString &body) const;
 
     QString m_query;
+    QString m_textQuery;
+    // from:me keeps your entries, from:<agent> what that agent wrote,
+    // including entries of its you've since made yours.
+    QString m_from;
     QString m_tag;
     QStringList m_terms;
     // Folded bodies by entry, kept while the body is unchanged.

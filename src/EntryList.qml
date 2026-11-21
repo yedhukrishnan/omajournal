@@ -246,6 +246,8 @@ FocusScope {
                 required property string snippet
                 required property var created
                 required property var tags
+                required property string author
+                required property string origin
 
                 width: ListView.view.width
                 highlighted: ListView.isCurrentItem
@@ -282,6 +284,12 @@ FocusScope {
                             font.italic: row.title === ""
                             color: row.title !== "" ? theme.foreground : theme.secondaryText
                             elide: Text.ElideRight
+                        }
+                        AuthorChip {
+                            objectName: "rowAuthor"
+                            author: row.author
+                            origin: row.origin
+                            small: true
                         }
                         Label {
                             color: theme.secondaryText

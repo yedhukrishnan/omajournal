@@ -3,6 +3,8 @@
 #include "entrymodel.h"
 #include "textfold.h"
 
+#include <QRegularExpression>
+
 SearchModel::SearchModel(QObject *parent) : QSortFilterProxyModel(parent) {
     setDynamicSortFilter(true);
     // Edits refilter, since what an entry says decides whether it matches.
@@ -23,10 +25,16 @@ void SearchModel::setQuery(const QString &query) {
     if (query == m_query)
         return;
     m_query = query;
-    const QStringList terms = TextFold::terms(query);
-    if (terms != m_terms) {
+    static const QRegularExpression fromFilter("(?:^|\\s)from:(\\S*)", QRegularExpression::CaseInsensitiveOption);
+    QString from;
+    for (auto it = fromFilter.globalMatch(query); it.hasNext();)
+        from = it.next().captured(1).toLower();
+    m_textQuery = QString(query).remove(fromFilter).trimmed();
+    const QStringList terms = TextFold::terms(m_textQuery);
+    if (terms != m_terms || from != m_from) {
         beginFilterChange();
         m_terms = terms;
+        m_from = from;
         endFilterChange(QSortFilterProxyModel::Direction::Rows);
         // Snippets depend on the words as well as on which rows remain.
         if (rowCount() > 0)
@@ -57,6 +65,12 @@ bool SearchModel::filterAcceptsRow(int sourceRow, const QModelIndex &sourceParen
     const QModelIndex index = sourceModel()->index(sourceRow, 0, sourceParent);
     if (!m_tag.isEmpty() && !index.data(EntryModel::TagsRole).toStringList().contains(m_tag))
         return false;
+    if (!m_from.isEmpty()) {
+        const QString author = index.data(EntryModel::AuthorRole).toString();
+        if (m_from == "me" ? !author.isEmpty()
+                           : author != m_from && index.data(EntryModel::OriginRole).toString() != m_from)
+            return false;
+    }
     if (m_terms.isEmpty())
         return true;
     const QString text = folded(index.data(EntryModel::IdRole).toString(), index.data(EntryModel::BodyRole).toString());

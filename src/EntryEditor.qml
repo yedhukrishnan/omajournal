@@ -178,6 +178,11 @@ FocusScope {
             visible: backend.currentId !== ""
             spacing: 6
 
+            AuthorChip {
+                objectName: "entryAuthor"
+                author: backend.currentAuthor
+                origin: backend.currentOrigin
+            }
             Repeater {
                 model: backend.currentTags
                 delegate: TagChip {
@@ -406,7 +411,7 @@ FocusScope {
                         accent: theme.accent
                         codeBackground: theme.colors.selection
                         matchBackground: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
-                        search: backend.search.query
+                        search: backend.search.textQuery
                     }
 
                     Label {

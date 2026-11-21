@@ -1,6 +1,7 @@
 {
   "%1 isn't an agent's key file.": "%1 isn't an agent's key file.",
   "%1 isn't installed, so another font is shown in its place.": "%1 isn't installed, so another font is shown in its place.",
+  "%1 · now yours": "%1 · now yours",
   "%Ln entries couldn't be read:": {
     "one": "%Ln entry couldn't be read:",
     "other": "%Ln entries couldn't be read:"
@@ -149,6 +150,8 @@
   "Within about %1 m": "Within about %1 m",
   "Write something…": "Write something…",
   "Writing font": "Writing font",
+  "Written by %1, now yours.": "Written by %1, now yours.",
+  "Written by %1. Editing it makes it yours.": "Written by %1. Editing it makes it yours.",
   "signed by %1 but says it's by someone else.": "signed by %1 but says it's by someone else.",
   "written by %1, which was removed.": "written by %1, which was removed.",
   "written by an agent that isn't paired.": "written by an agent that isn't paired."

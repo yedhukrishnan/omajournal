@@ -40,6 +40,10 @@ QVariant EntryModel::data(const QModelIndex &index, int role) const {
         return entry.allTags();
     case HasLocationRole:
         return entry.location.valid;
+    case AuthorRole:
+        return entry.author;
+    case OriginRole:
+        return entry.origin;
     case SnippetRole:
         // Styled text, so a search can mark its matches in the same place.
         return excerpt(entry.body).toHtmlEscaped();
@@ -50,7 +54,8 @@ QVariant EntryModel::data(const QModelIndex &index, int role) const {
 QHash<int, QByteArray> EntryModel::roleNames() const {
     return {{IdRole, "entryId"}, {TitleRole, "title"}, {ExcerptRole, "excerpt"}, {CreatedRole, "created"},
             {DayRole, "day"}, {BodyRole, "body"}, {SnippetRole, "snippet"},
-            {TagsRole, "tags"}, {HasLocationRole, "hasLocation"}};
+            {TagsRole, "tags"}, {HasLocationRole, "hasLocation"},
+            {AuthorRole, "author"}, {OriginRole, "origin"}};
 }
 
 bool EntryModel::newerFirst(const Entry &a, const Entry &b) {
@@ -74,7 +79,8 @@ void EntryModel::upsert(const Entry &entry) {
         if (m_entries.at(row).created == entry.created) {
             m_entries[row] = entry;
             emit dataChanged(index(row), index(row),
-                             {TitleRole, ExcerptRole, BodyRole, SnippetRole, TagsRole, HasLocationRole});
+                             {TitleRole, ExcerptRole, BodyRole, SnippetRole, TagsRole, HasLocationRole, AuthorRole,
+                              OriginRole});
             return;
         }
         // A new date: it moves to where that date belongs.

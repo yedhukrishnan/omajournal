@@ -20,7 +20,11 @@ public:
         BodyRole,
         SnippetRole,
         TagsRole,
-        HasLocationRole
+        HasLocationRole,
+        // The agent that wrote an entry still in a/, and the one an entry of
+        // yours came from; both empty for entries you wrote yourself.
+        AuthorRole,
+        OriginRole
     };
 
     explicit EntryModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
@@ -38,6 +42,7 @@ public:
     void remove(const QString &id);
     Q_INVOKABLE int indexOf(const QString &id) const;
     const Entry *find(const QString &id) const;
+    const QList<Entry> &all() const { return m_entries; }
     Q_INVOKABLE QString idAt(int row) const;
     // The row of the newest entry written on a day (yyyy-MM-dd), or -1.
     int firstRowOnDay(const QString &day) const;

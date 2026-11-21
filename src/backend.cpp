@@ -5,6 +5,7 @@
 #include <QTextDocument>
 #include <QtConcurrent>
 
+#include "agents.h"
 #include "location.h"
 #include "markdownhighlighter.h"
 #include "vault.h"
@@ -61,16 +62,33 @@ Backend::Backend(Vault *vault, LocationSource *location, QObject *parent)
     connect(&m_entries, &QAbstractItemModel::modelReset, this, refreshTags);
     connect(&m_entries, &QAbstractItemModel::dataChanged, this, refreshTags);
 
-    connect(&m_load, &QFutureWatcher<EntryStore::LoadResult>::started, this, &Backend::loadingChanged);
-    connect(&m_load, &QFutureWatcher<EntryStore::LoadResult>::finished, this, [this] {
+    m_inboxDelay.setSingleShot(true);
+    m_inboxDelay.setInterval(300);
+    connect(&m_inboxWatcher, &QFileSystemWatcher::directoryChanged, &m_inboxDelay, qOverload<>(&QTimer::start));
+    connect(&m_inboxDelay, &QTimer::timeout, this, &Backend::reloadInbox);
+    connect(&m_inboxLoad, &QFutureWatcher<EntryStore::LoadResult>::finished, this, [this] {
+        if (m_inboxLoad.property("generation").toInt() == m_loadGeneration && !m_vault->locked())
+            mergeInbox(m_inboxLoad.result());
+    });
+
+    connect(&m_load, &QFutureWatcher<JournalLoad>::started, this, &Backend::loadingChanged);
+    connect(&m_load, &QFutureWatcher<JournalLoad>::finished, this, [this] {
         const int generation = m_load.property("generation").toInt();
         if (generation != m_loadGeneration || m_vault->locked()) {
             emit loadingChanged();
             return;
         }
-        EntryStore::LoadResult result = m_load.result();
-        m_loadErrors = result.errors;
-        m_entries.setEntries(std::move(result.entries));
+        JournalLoad result = m_load.result();
+        m_loadErrors = result.own.errors;
+        m_inboxErrors = result.inbox.errors;
+        // An agent's entry that's in e/ too was taken over, and e/'s is yours.
+        QSet<QString> own;
+        for (const Entry &entry : result.own.entries)
+            own.insert(entry.id);
+        for (const Entry &entry : result.inbox.entries)
+            if (!own.contains(entry.id))
+                result.own.entries << entry;
+        m_entries.setEntries(std::move(result.own.entries));
         emit loadingChanged();
         // The newest entry opens, so the window starts where you left off.
         if (m_current.id.isEmpty() && m_entries.count() > 0)
@@ -80,15 +98,74 @@ Backend::Backend(Vault *vault, LocationSource *location, QObject *parent)
     });
 }
 
-Backend::~Backend() { m_load.waitForFinished(); }
+Backend::~Backend() {
+    m_load.waitForFinished();
+    m_inboxLoad.waitForFinished();
+}
 
 void Backend::load() {
     const auto key = m_vault->key();
     if (!key)
         return;
     const QString directory = m_vault->entriesPath();
+    const QString journal = m_vault->path();
     m_load.setProperty("generation", ++m_loadGeneration);
-    m_load.setFuture(QtConcurrent::run([key, directory] { return EntryStore::loadAll(directory, *key); }));
+    m_load.setFuture(QtConcurrent::run([key, directory, journal] {
+        return JournalLoad{EntryStore::loadAll(directory, *key), Agents::loadInbox(journal, *key)};
+    }));
+    // a/ is made now if it isn't there, so it can be watched before any agent writes.
+    const QString inbox = Agents::inboxPath(journal);
+    if (QDir().mkpath(inbox)) {
+        QFile::setPermissions(inbox, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        m_inboxWatcher.addPath(inbox);
+    }
+}
+
+void Backend::reloadInbox() {
+    const auto key = m_vault->key();
+    // A full load still running reads a/ itself.
+    if (!key || m_load.isRunning() || m_inboxLoad.isRunning()) {
+        if (key && m_inboxLoad.isRunning())
+            m_inboxDelay.start();
+        return;
+    }
+    const QString journal = m_vault->path();
+    m_inboxLoad.setProperty("generation", m_loadGeneration);
+    m_inboxLoad.setFuture(QtConcurrent::run([key, journal] { return Agents::loadInbox(journal, *key); }));
+}
+
+void Backend::mergeInbox(const EntryStore::LoadResult &inbox) {
+    QSet<QString> present;
+    for (const Entry &entry : inbox.entries) {
+        const Entry *existing = m_entries.find(entry.id);
+        // Taken over already: yours wins.
+        if (existing && existing->author.isEmpty())
+            continue;
+        present.insert(entry.id);
+        if (entry.id == m_current.id) {
+            // A new revision of the open entry replaces it only if you
+            // haven't changed it; your edits make it yours on the next save.
+            if (m_current == m_saved && !(m_current == entry)) {
+                m_entries.upsert(entry);
+                setCurrent(entry, false);
+            }
+            continue;
+        }
+        if (!existing || !(*existing == entry))
+            m_entries.upsert(entry);
+    }
+    // Entries the agent deleted go too, except the one that's open.
+    QStringList deleted;
+    for (const Entry &entry : m_entries.all())
+        if (!entry.author.isEmpty() && !present.contains(entry.id) && entry.id != m_current.id)
+            deleted << entry.id;
+    for (const QString &id : deleted)
+        m_entries.remove(id);
+    if (inbox.errors != m_inboxErrors) {
+        m_inboxErrors = inbox.errors;
+        emit loadingChanged();
+    }
+    emit currentIndexChanged();
 }
 
 void Backend::newEntry() {
@@ -267,7 +344,17 @@ bool Backend::save() {
         setSaveState(Failed, tr("The journal is locked."));
         return false;
     }
-    if (!EntryStore::save(m_vault->entriesPath(), *key, m_current, &error)) {
+    if (!m_current.author.isEmpty()) {
+        // The first save of an agent's entry makes it yours.
+        const auto taken = Agents::takeOver(m_vault->path(), *key, m_current, &error);
+        if (!taken) {
+            setSaveState(Failed, error);
+            return false;
+        }
+        m_current = *taken;
+        m_entries.upsert(m_current);
+        emit metadataChanged();
+    } else if (!EntryStore::save(m_vault->entriesPath(), *key, m_current, &error)) {
         setSaveState(Failed, error);
         return false;
     }
@@ -283,6 +370,9 @@ bool Backend::lock(bool discardUnsaved) {
     if (!discardUnsaved && !save())
         return false;
     m_autosave.stop();
+    m_inboxDelay.stop();
+    if (!m_inboxWatcher.directories().isEmpty())
+        m_inboxWatcher.removePaths(m_inboxWatcher.directories());
     // A load still running is dropped when it finishes.
     ++m_loadGeneration;
     // What was searched for says something about the journal too.
@@ -293,6 +383,7 @@ bool Backend::lock(bool discardUnsaved) {
     m_inlineTags.clear();
     m_currentIsNew = false;
     m_loadErrors.clear();
+    m_inboxErrors.clear();
     m_locatingFor.clear();
     m_locationError.clear();
     emit locationStateChanged();

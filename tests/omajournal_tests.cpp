@@ -767,6 +767,76 @@ private slots:
         QCOMPARE(runCli(home.path(), {"agents", "pair", "claude", "--journal", journal}, passphrase).exitCode, 0);
     }
 
+    void backendShowsAgentsEntriesAndTakesThemOver() {
+        QTemporaryDir dir;
+        const QString journal = dir.filePath("journal"), keys = dir.filePath("agents");
+        Vault vault(dir.filePath("settings.json"), journal, Crypto::KdfLimits::minimum());
+        Backend backend(&vault);
+        QSignalSpy created(&vault, &Vault::created), unlocked(&vault, &Vault::unlocked);
+        vault.create("correct horse battery");
+        QTRY_COMPARE(created.size(), 1);
+        QTRY_VERIFY(!backend.loading());
+        pairAgent(journal, *vault.key(), "claude", keys);
+        Inbox claude("claude", keys);
+        QString error;
+
+        // Written while the journal is open, it shows up as claude's.
+        const QString id = claude.write("Claude's summary\nDone today.", &error)->value("id").toString();
+        QTRY_COMPARE(backend.entries()->count(), 1);
+        QCOMPARE(backend.entries()->find(id)->author, QString("claude"));
+        QVERIFY(backend.openEntry(id));
+        QCOMPARE(backend.currentAuthor(), QString("claude"));
+
+        // A new revision replaces the open entry while you haven't changed it.
+        QVERIFY(claude.edit(id, "Claude's summary\nDone today, and more.", &error));
+        QTRY_COMPARE(backend.currentText(), QString("Claude's summary\nDone today, and more."));
+
+        backend.search()->setQuery("from:claude");
+        QCOMPARE(backend.search()->count(), 1);
+        QCOMPARE(backend.search()->textQuery(), QString());
+        backend.search()->setQuery("from:me");
+        QCOMPARE(backend.search()->count(), 0);
+        backend.search()->setQuery("");
+
+        // Editing it makes it yours, and claude loses it.
+        backend.setText("Claude's summary\nDone today, and more. Mine now.");
+        QTRY_COMPARE(backend.saveState(), Backend::Saved);
+        QCOMPARE(backend.currentAuthor(), QString());
+        QCOMPARE(backend.currentOrigin(), QString("claude"));
+        QVERIFY(QFileInfo::exists(vault.entriesPath() + "/" + id + ".omj"));
+        QVERIFY(!claude.read(id, &error));
+        QVERIFY(error.contains("no longer yours"));
+        backend.search()->setQuery("from:claude");
+        QCOMPARE(backend.search()->count(), 1);
+        backend.search()->setQuery("from:me");
+        QCOMPARE(backend.search()->count(), 1);
+        backend.search()->setQuery("");
+
+        // What the agent deletes goes from the timeline.
+        const QString other = claude.write("Second", &error)->value("id").toString();
+        QTRY_COMPARE(backend.entries()->count(), 2);
+        QVERIFY(claude.remove(other, &error));
+        QTRY_COMPARE(backend.entries()->count(), 1);
+
+        // A takeover cut short leaves both copies; yours is the one that loads.
+        const QString third = claude.write("Third", &error)->value("id").toString();
+        QTRY_COMPARE(backend.entries()->count(), 2);
+        Entry copy = *backend.entries()->find(third);
+        copy.author.clear();
+        copy.revision = 0;
+        copy.origin = "claude";
+        copy.body = "Third, yours";
+        QVERIFY(EntryStore::save(vault.entriesPath(), *vault.key(), copy));
+        QVERIFY(backend.lock());
+        vault.unlock("correct horse battery");
+        QTRY_COMPARE(unlocked.size(), 1);
+        QTRY_VERIFY(!backend.loading());
+        QCOMPARE(backend.entries()->count(), 2);
+        QCOMPARE(backend.entries()->find(third)->body, QString("Third, yours"));
+        QCOMPARE(backend.entries()->find(third)->author, QString());
+        QVERIFY(backend.loadErrors().isEmpty());
+    }
+
     // --- The vault ----------------------------------------------------------
 
     void vaultCreatesUnlocksAndRecovers() {
@@ -2033,6 +2103,23 @@ private slots:
         QTRY_VERIFY(item("narrowCalendar")->hasActiveFocus());
         window->resize(1100, 720);
         QTRY_VERIFY(item("calendar")->isVisible());
+
+        // An agent's entry says who wrote it, in words, until you edit it.
+        const QString keys = dir.filePath("agents");
+        pairAgent(vault.path(), *vault.key(), "claude", keys);
+        QString error;
+        const QString agentEntry = Inbox("claude", keys).write("From Claude\nA summary.", &error)->value("id").toString();
+        QTRY_VERIFY(backend.entries()->find(agentEntry));
+        QVERIFY(backend.openEntry(agentEntry));
+        QQuickItem *chip = item("entryAuthor");
+        QVERIFY(chip);
+        QTRY_VERIFY(chip->isVisible());
+        QCOMPARE(chip->property("description").toString(), QString("Written by claude. Editing it makes it yours."));
+        QQuickItem *rowChip = nullptr;
+        QTRY_VERIFY((rowChip = descendant(item("timeline"), "rowAuthor")) && rowChip->isVisible());
+        backend.setText("From Claude\nA summary, edited.");
+        QTRY_COMPARE(backend.saveState(), Backend::Saved);
+        QTRY_COMPARE(chip->property("description").toString(), QString("Written by claude, now yours."));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QVERIFY(backend.lock());

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDateTime>
+#include <QFileSystemWatcher>
 #include <QFutureWatcher>
 #include <QObject>
 #include <QTimer>
@@ -25,6 +26,10 @@ class Backend : public QObject {
     Q_PROPERTY(QString currentId READ currentId NOTIFY currentChanged)
     Q_PROPERTY(int currentIndex READ currentIndex NOTIFY currentIndexChanged)
     Q_PROPERTY(QDateTime currentCreated READ currentCreated NOTIFY metadataChanged)
+    // The agent that wrote the open entry, while it's still the agent's.
+    Q_PROPERTY(QString currentAuthor READ currentAuthor NOTIFY metadataChanged)
+    // The agent the open entry came from, once it's yours.
+    Q_PROPERTY(QString currentOrigin READ currentOrigin NOTIFY metadataChanged)
     // The day the open entry was written (yyyy-MM-dd), where it was written.
     Q_PROPERTY(QString currentDay READ currentDay NOTIFY metadataChanged)
     // Its date and time as written, for editing: yyyy-MM-dd and HH:mm.
@@ -56,10 +61,12 @@ public:
     EntryModel *entries() { return &m_entries; }
     SearchModel *search() { return &m_search; }
     bool loading() const { return m_load.isRunning(); }
-    QStringList loadErrors() const { return m_loadErrors; }
+    QStringList loadErrors() const { return m_loadErrors + m_inboxErrors; }
     QString currentId() const { return m_current.id; }
     int currentIndex() const { return m_entries.indexOf(m_current.id); }
     QDateTime currentCreated() const { return m_current.created; }
+    QString currentAuthor() const { return m_current.author; }
+    QString currentOrigin() const { return m_current.origin; }
     QString currentDay() const { return m_current.created.date().toString(Qt::ISODate); }
     QString currentTime() const { return m_current.created.time().toString("HH:mm"); }
     QStringList currentTags() const { return m_current.tags; }
@@ -100,6 +107,12 @@ public:
     // still open, when the save fails, unless discarding was asked for.
     Q_INVOKABLE bool lock(bool discardUnsaved = false);
 
+    // Your entries from e/, and agents' from a/.
+    struct JournalLoad {
+        EntryStore::LoadResult own;
+        EntryStore::LoadResult inbox;
+    };
+
     static QString textOf(QQuickTextDocument *document);
     // Makes Backend.Saved and the other states known to QML, as `import Omajournal`.
     static void registerQmlTypes();
@@ -116,6 +129,9 @@ signals:
 
 private:
     void load();
+    // Agents' entries again, after a/ changed while the journal is open.
+    void reloadInbox();
+    void mergeInbox(const EntryStore::LoadResult &inbox);
     // Saves the open entry and lets it go; false if it couldn't be saved.
     bool leaveCurrent();
     void setCurrent(const Entry &entry, bool isNew);
@@ -128,9 +144,15 @@ private:
     Vault *m_vault;
     EntryModel m_entries;
     SearchModel m_search;
-    QFutureWatcher<EntryStore::LoadResult> m_load;
+    QFutureWatcher<JournalLoad> m_load;
+    QFutureWatcher<EntryStore::LoadResult> m_inboxLoad;
     int m_loadGeneration = 0;
     QStringList m_loadErrors;
+    QStringList m_inboxErrors;
+    // a/, watched while the journal is open, so agents' entries appear as
+    // they're written; a short pause gathers a burst of changes into one.
+    QFileSystemWatcher m_inboxWatcher;
+    QTimer m_inboxDelay;
     Entry m_current;
     // The open entry as it was last saved, to tell what's unsaved.
     Entry m_saved;

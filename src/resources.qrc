@@ -9,6 +9,7 @@
         <file alias="CalendarPanel.qml">CalendarPanel.qml</file>
         <file alias="SmallAction.qml">SmallAction.qml</file>
         <file alias="TagChip.qml">TagChip.qml</file>
+        <file alias="AuthorChip.qml">AuthorChip.qml</file>
         <file alias="TagPanel.qml">TagPanel.qml</file>
         <file alias="DateTimePopup.qml">DateTimePopup.qml</file>
         <file alias="SettingsPopup.qml">SettingsPopup.qml</file>
