@@ -60,6 +60,9 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList currentSharedWith READ currentSharedWith NOTIFY metadataChanged)
     // Why the last share, unshare or refreshed copy failed; empty otherwise.
     Q_PROPERTY(QString shareError READ shareError NOTIFY metadataChanged)
+    // The agent that wrote a newer revision of the open entry than the one
+    // showing, while you haven't said whether to show it; empty otherwise.
+    Q_PROPERTY(QString newRevisionBy READ newRevisionBy NOTIFY metadataChanged)
     // Why pairing or removing an agent in Settings failed; empty otherwise.
     Q_PROPERTY(QString agentError READ agentError NOTIFY metadataChanged)
 
@@ -97,6 +100,7 @@ public:
     QStringList currentSharedWith() const;
     QString shareError() const { return m_shareError; }
     QString agentError() const { return m_agentError; }
+    QString newRevisionBy() const { return m_newRevision ? m_newRevision->author : QString(); }
     // Where agents' key files go; tests use their own.
     void setAgentKeyDirectory(const QString &directory) { m_keyDirectory = directory; }
 
@@ -134,6 +138,10 @@ public:
     // back and deletes its copy. Only your own entries, with something in them.
     Q_INVOKABLE bool shareWith(const QString &agent);
     Q_INVOKABLE bool unshareWith(const QString &agent);
+    // Opens the agent's newer revision of the open entry in place of the
+    // one showing, or keeps the one showing; editing keeps it too.
+    Q_INVOKABLE void showNewRevision();
+    Q_INVOKABLE void keepRevision();
     // Pairs an agent and returns how to set it up, or empty with agentError
     // saying why it couldn't be paired.
     Q_INVOKABLE QString pairAgent(const QString &name);
@@ -218,6 +226,8 @@ private:
     };
     std::optional<Pending> m_pending;
     QList<Agents::Paired> m_agents;
+    // A newer revision of the open entry from its agent, waiting for you.
+    std::optional<Entry> m_newRevision;
     QString m_shareError;
     QString m_agentError;
     QString m_keyDirectory = Agents::keyDirectory();

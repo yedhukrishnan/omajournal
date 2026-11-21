@@ -1,4 +1,5 @@
 {
+  "%1 changed this entry. Editing it keeps what's showing and makes it yours.": "%1 changed this entry. Editing it keeps what's showing and makes it yours.",
   "%1 is already paired.": "%1 is already paired.",
   "%1 isn't a paired agent.": "%1 isn't a paired agent.",
   "%1 isn't an agent's key file.": "%1 isn't an agent's key file.",
@@ -83,6 +84,7 @@
   "Journal folder": "Journal folder",
   "Keep editing": "Keep editing",
   "Keep editing to try again, or discard the changes since the last save.": "Keep editing to try again, or discard the changes since the last save.",
+  "Keep this one": "Keep this one",
   "Keyboard shortcuts": "Keyboard shortcuts",
   "Larger or smaller text": "Larger or smaller text",
   "Location isn't available: %1": "Location isn't available: %1",
@@ -139,6 +141,7 @@
   "Settings: the writing font": "Settings: the writing font",
   "Share with %1": "Share with %1",
   "Shared with %1": "Shared with %1",
+  "Show it": "Show it",
   "Show or hide the shortcuts": "Show or hide the shortcuts",
   "Size": "Size",
   "Stop sharing with %1": "Stop sharing with %1",

@@ -159,11 +159,15 @@ void Backend::mergeInbox(const EntryStore::LoadResult &inbox) {
             continue;
         present.insert(entry.id);
         if (entry.id == m_current.id) {
-            // A new revision of the open entry replaces it only if you
-            // haven't changed it; your edits make it yours on the next save.
-            if (m_current == m_saved && !(m_current == entry)) {
-                m_entries.upsert(entry);
-                setCurrent(entry, false);
+            // A new revision of the open entry waits until you say to show
+            // it, rather than changing the text under you. The timeline has
+            // it already unless you've edited; editing keeps what's showing.
+            const bool newer = !(m_saved == entry) && !(m_newRevision && *m_newRevision == entry);
+            if (newer && !m_current.author.isEmpty()) {
+                if (m_current == m_saved)
+                    m_entries.upsert(entry);
+                m_newRevision = entry;
+                emit metadataChanged();
             }
             continue;
         }
@@ -369,6 +373,8 @@ bool Backend::save() {
         }
         m_current = *taken;
         m_entries.upsert(m_current);
+        // Yours now: an agent's newer revision no longer applies.
+        m_newRevision.reset();
         emit metadataChanged();
     } else if (!EntryStore::save(m_vault->entriesPath(), *key, m_current, &error)) {
         setSaveState(Failed, error);
@@ -406,6 +412,7 @@ bool Backend::lock(bool discardUnsaved) {
     m_loadErrors.clear();
     m_inboxErrors.clear();
     m_agents.clear();
+    m_newRevision.reset();
     m_shareError.clear();
     m_agentError.clear();
     m_locatingFor.clear();
@@ -479,6 +486,21 @@ bool Backend::unshareWith(const QString &agent) {
     m_shareError.clear();
     emit metadataChanged();
     return true;
+}
+
+void Backend::showNewRevision() {
+    if (!m_newRevision || m_newRevision->id != m_current.id)
+        return;
+    const Entry entry = *m_newRevision;
+    m_entries.upsert(entry);
+    setCurrent(entry, false);
+}
+
+void Backend::keepRevision() {
+    if (!m_newRevision)
+        return;
+    m_newRevision.reset();
+    emit metadataChanged();
 }
 
 void Backend::setAgentError(const QString &error) {
@@ -574,6 +596,7 @@ void Backend::setCurrent(const Entry &entry, bool isNew) {
     m_currentIsNew = isNew;
     m_inlineTags = EntryStore::inlineTags(entry.body);
     m_shareError.clear();
+    m_newRevision.reset();
     if (!m_locationError.isEmpty()) {
         m_locationError.clear();
         emit locationStateChanged();

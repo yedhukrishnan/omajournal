@@ -1029,9 +1029,25 @@ private slots:
         QVERIFY(backend.openEntry(id));
         QCOMPARE(backend.currentAuthor(), QString("claude"));
 
-        // A new revision replaces the open entry while you haven't changed it.
+        // A new revision waits for you: the timeline has it, the editor keeps
+        // what's showing until you say.
         QVERIFY(claude.edit(id, "Claude's summary\nDone today, and more.", &error));
-        QTRY_COMPARE(backend.currentText(), QString("Claude's summary\nDone today, and more."));
+        QTRY_COMPARE(backend.newRevisionBy(), QString("claude"));
+        QCOMPARE(backend.currentText(), QString("Claude's summary\nDone today."));
+        QCOMPARE(backend.entries()->find(id)->body, QString("Claude's summary\nDone today, and more."));
+        backend.keepRevision();
+        QCOMPARE(backend.newRevisionBy(), QString());
+        QCOMPARE(backend.currentText(), QString("Claude's summary\nDone today."));
+        // Only a newer one asks again.
+        QVERIFY(claude.edit(id, "Claude's summary\nDone today, and more.\n#work", &error));
+        QTRY_COMPARE(backend.newRevisionBy(), QString("claude"));
+        backend.showNewRevision();
+        QCOMPARE(backend.newRevisionBy(), QString());
+        QCOMPARE(backend.currentText(), QString("Claude's summary\nDone today, and more.\n#work"));
+        QVERIFY(claude.edit(id, "Claude's summary\nDone today, and more.", &error));
+        QTRY_COMPARE(backend.newRevisionBy(), QString("claude"));
+        backend.showNewRevision();
+        QCOMPARE(backend.currentText(), QString("Claude's summary\nDone today, and more."));
 
         backend.search()->setQuery("from:claude");
         QCOMPARE(backend.search()->count(), 1);
@@ -2529,6 +2545,13 @@ private slots:
         QVERIFY(chip);
         QTRY_VERIFY(chip->isVisible());
         QCOMPARE(chip->property("description").toString(), QString("Written by claude. Editing it makes it yours."));
+        // A new revision from claude waits behind a banner until asked for.
+        QVERIFY(Inbox("claude", keys).edit(agentEntry, "From Claude\nA longer summary.", &error));
+        QTRY_VERIFY(item("newRevisionBanner")->isVisible());
+        QCOMPARE(backend.currentText(), QString("From Claude\nA summary."));
+        click(item("showNewRevision"));
+        QTRY_COMPARE(backend.currentText(), QString("From Claude\nA longer summary."));
+        QTRY_VERIFY(!item("newRevisionBanner")->isVisible());
         QQuickItem *rowChip = nullptr;
         QTRY_VERIFY((rowChip = descendant(item("timeline"), "rowAuthor")) && rowChip->isVisible());
         backend.setText("From Claude\nA summary, edited.");

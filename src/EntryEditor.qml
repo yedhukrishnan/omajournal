@@ -441,6 +441,46 @@ FocusScope {
         }
 
 
+        // An agent changed the open entry: shown only when you say, so the
+        // text doesn't change under you.
+        Rectangle {
+            objectName: "newRevisionBanner"
+            Layout.fillWidth: true
+            Layout.leftMargin: area.leftPadding
+            Layout.rightMargin: Layout.leftMargin
+            Layout.topMargin: 10
+            visible: backend.newRevisionBy !== ""
+            implicitHeight: bannerRow.implicitHeight + 12
+            radius: Math.min(4, theme.radius)
+            color: "transparent"
+            border.color: theme.accent
+
+            RowLayout {
+                id: bannerRow
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 6
+                spacing: 6
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
+                    text: qsTr("%1 changed this entry. Editing it keeps what's showing and makes it yours.")
+                          .arg(backend.newRevisionBy)
+                }
+                SmallAction {
+                    objectName: "showNewRevision"
+                    text: qsTr("Show it")
+                    onClicked: backend.showNewRevision()
+                }
+                SmallAction {
+                    objectName: "keepRevision"
+                    text: qsTr("Keep this one")
+                    onClicked: backend.keepRevision()
+                }
+            }
+        }
+
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
