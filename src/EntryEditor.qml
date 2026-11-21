@@ -171,8 +171,8 @@ FocusScope {
             id: meta
             objectName: "entryMeta"
             Layout.fillWidth: true
-            // In line with the text below, whatever the pane's width.
-            Layout.leftMargin: Math.max(32, (scroll.width - 720) / 2)
+            // In line with the text below.
+            Layout.leftMargin: area.leftPadding
             Layout.rightMargin: Layout.leftMargin
             Layout.topMargin: 16
             visible: backend.currentId !== ""
@@ -385,11 +385,14 @@ FocusScope {
                     textFormat: TextEdit.PlainText
                     wrapMode: TextEdit.Wrap
                     background: null
-                    // A comfortable line length, centered, however wide the pane.
-                    leftPadding: Math.max(32, (scroll.width - 720) / 2)
+                    // The text uses the pane's whole width. The bottom stays
+                    // small: inside a ScrollView, TextArea stops drawing lines
+                    // where its bottom padding starts, so a large one leaves
+                    // the end of the visible text cut off above blank space.
+                    leftPadding: 32
                     rightPadding: leftPadding
                     topPadding: 16
-                    bottomPadding: 120
+                    bottomPadding: 16
                     // The writing font; empty means the desktop's own.
                     font.family: preferences.editorFamily !== "" ? preferences.editorFamily : Qt.application.font.family
                     font.styleName: preferences.editorStyle
