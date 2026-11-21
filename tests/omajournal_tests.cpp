@@ -21,10 +21,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "agents.h"
 #include "backend.h"
 #include "crypto.h"
 #include "entrymodel.h"
 #include "entrystore.h"
+#include "inbox.h"
 #include "location.h"
 #include "markdownhighlighter.h"
 #include "preferences.h"
@@ -135,6 +137,27 @@ bool makeJournal(const QString &directory, const QString &passphrase) {
     QSignalSpy created(&vault, &Vault::created);
     vault.create(passphrase);
     return created.wait(10000) && vault.exists();
+}
+
+// Pairs an agent with a journal the way `agents pair` does, with its key
+// file in keyDirectory.
+Agents::KeyFile pairAgent(const QString &journal, const Crypto::SecretKey &master, const QString &name,
+                          const QString &keyDirectory) {
+    Agents::KeyFile key{name, journal, Crypto::inboxKeyPair(master).publicKey,
+                        {Crypto::SecretKey::random(), Crypto::SecretKey::random()}};
+    auto list = Agents::readList(journal, master).value_or(QList<Agents::Paired>());
+    list.append({name, Crypto::boxKeyPairFromSeed(key.keys.boxSeed).publicKey,
+                 Crypto::signPublicKey(key.keys.signSeed), QDateTime::currentDateTime(), false});
+    Agents::writeList(journal, master, list);
+    Agents::writeKeyFile(Agents::keyFilePath(keyDirectory, name), key);
+    return key;
+}
+
+// Whether only the owner may read or write a file or folder.
+bool ownerOnly(const QString &path) {
+    const auto others = QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup | QFile::ReadOther
+                      | QFile::WriteOther | QFile::ExeOther;
+    return (QFile::permissions(path) & others) == 0;
 }
 
 // Answers location requests with what the test says, when it says.
@@ -428,6 +451,156 @@ private slots:
         QCOMPARE(loaded.entries.first().author, QString());
         QCOMPARE(loaded.entries.first().origin, QString("claude"));
         QCOMPARE(loaded.entries.first().revision, 0);
+    }
+
+    void agentKeysAndTheirListRoundTrip() {
+        QVERIFY(Agents::validName("claude"));
+        QVERIFY(Agents::validName("gemini-cli_2"));
+        for (const char *name : {"", "Claude", "2claude", "../claude", "claude/x", "a b",
+                                 "abcdefghijklmnopqrstuvwxyzabcdefg"})
+            QVERIFY2(!Agents::validName(name), name);
+        QVERIFY(Agents::validId(EntryStore::newId()));
+        QVERIFY(!Agents::validId("../journal.key"));
+        QVERIFY(!Agents::validId(EntryStore::newId().toUpper()));
+
+        QTemporaryDir dir;
+        const QString journal = dir.filePath("journal"), keys = dir.filePath("agents");
+        QVERIFY(QDir().mkpath(journal));
+        const Crypto::SecretKey master = Crypto::SecretKey::random();
+        QCOMPARE(Agents::readList(journal, master)->size(), 0);
+        const Agents::KeyFile paired = pairAgent(journal, master, "claude", keys);
+
+        const QString path = Agents::keyFilePath(keys, "claude");
+        QVERIFY(ownerOnly(path));
+        QVERIFY(ownerOnly(keys));
+        const auto key = Agents::readKeyFile(path);
+        QVERIFY(key);
+        QCOMPARE(key->name, QString("claude"));
+        QCOMPARE(key->journal, journal);
+        QCOMPARE(key->inboxPublicKey, Crypto::inboxKeyPair(master).publicKey);
+        QCOMPARE(Crypto::signPublicKey(key->keys.signSeed), Crypto::signPublicKey(paired.keys.signSeed));
+
+        const auto list = Agents::readList(journal, master);
+        QVERIFY(list);
+        QCOMPARE(list->size(), 1);
+        QCOMPARE(list->first().name, QString("claude"));
+        QCOMPARE(list->first().signPublicKey, Crypto::signPublicKey(paired.keys.signSeed));
+        QVERIFY(!list->first().revoked);
+        QVERIFY(ownerOnly(Agents::listPath(journal)));
+        // The list is sealed under the master key: no other key opens it.
+        QVERIFY(!Agents::readList(journal, Crypto::SecretKey::random()));
+        QVERIFY(write(dir.filePath("bad.key"), "{\"format\": \"omajournal-agent\"}"));
+        QVERIFY(!Agents::readKeyFile(dir.filePath("bad.key")));
+    }
+
+    void inboxReachesOnlyItsAgentsEntries() {
+        QTemporaryDir dir;
+        const QString journal = dir.filePath("journal"), keys = dir.filePath("agents");
+        QVERIFY(QDir().mkpath(journal));
+        QVERIFY(write(journal + "/journal.key", "{}"));
+        const Crypto::SecretKey master = Crypto::SecretKey::random();
+        QString error;
+
+        Inbox unpaired("claude", keys);
+        QVERIFY(!unpaired.paired());
+        QVERIFY(unpaired.problem().contains("omajournal agents pair claude"));
+        QVERIFY(!unpaired.write("Hello", &error));
+        QCOMPARE(error, unpaired.problem());
+        QVERIFY(!Inbox("Claude", keys).paired());
+
+        const Agents::KeyFile claudeKey = pairAgent(journal, master, "claude", keys);
+        pairAgent(journal, master, "codex", keys);
+        Inbox claude("claude", keys), codex("codex", keys);
+        QVERIFY(claude.paired());
+
+        const auto written = claude.write("# Today\r\nFixed the build #work", &error);
+        QVERIFY2(written, qPrintable(error));
+        const QString id = written->value("id").toString();
+        QVERIFY(Agents::validId(id));
+        QVERIFY(ownerOnly(journal + "/a/" + id + ".oma"));
+        QVERIFY(ownerOnly(journal + "/a"));
+        auto mine = claude.list(&error);
+        QCOMPARE(mine->size(), 1);
+        QCOMPARE(mine->first()["title"].toString(), QString("Today"));
+        QCOMPARE(mine->first()["revision"].toInt(), 1);
+        QCOMPARE(mine->first()["tags"].toArray(), QJsonArray{"work"});
+        QCOMPARE(claude.read(id, &error)->value("body").toString(), QString("# Today\nFixed the build #work"));
+        QCOMPARE(claude.status()["entries"].toInt(), 1);
+
+        // Another agent can't see it, read it, change it or delete it.
+        QCOMPARE(codex.list(&error)->size(), 0);
+        QVERIFY(!codex.read(id, &error));
+        QVERIFY(error.startsWith("None of your entries"));
+        QVERIFY(!codex.edit(id, "Mine now", &error));
+        QVERIFY(!codex.remove(id, &error));
+
+        QCOMPARE(claude.edit(id, "# Today\nFixed the build, then the tests", &error)->value("revision").toInt(), 2);
+        QCOMPARE(claude.read(id, &error)->value("body").toString(), QString("# Today\nFixed the build, then the tests"));
+        for (const char *bad : {"../journal.key", "", "e/x"}) {
+            QVERIFY(!claude.read(bad, &error));
+            QVERIFY(error.contains("isn't an entry id"));
+        }
+        QVERIFY(!claude.write("  \n", &error));
+        QVERIFY(!claude.write(QString(Inbox::maxBodySize + 1, 'x'), &error));
+        QVERIFY(error.contains("too long"));
+
+        // The app reads it as claude's, and codex's as codex's.
+        const QString codexId = codex.write("Codex's note", &error)->value("id").toString();
+        auto loaded = Agents::loadInbox(journal, master);
+        QCOMPARE(loaded.entries.size(), 2);
+        QVERIFY(loaded.errors.isEmpty());
+        for (const Entry &entry : loaded.entries)
+            QCOMPARE(entry.author, entry.id == id ? QString("claude") : QString("codex"));
+
+        // A file from an agent that isn't paired, or one claude signed in
+        // codex's name, is reported and not loaded.
+        const QByteArray inboxKey = Crypto::inboxKeyPair(master).publicKey;
+        Entry stranger(EntryStore::newId(), EntryStore::now(), "From nowhere");
+        stranger.author = "stranger";
+        stranger.revision = 1;
+        QVERIFY(write(journal + "/a/" + stranger.id + ".oma",
+                      Crypto::encryptAgentFile({Crypto::SecretKey::random(), Crypto::SecretKey::random()}, inboxKey,
+                                               EntryStore::serialize(stranger))));
+        Entry posing(EntryStore::newId(), EntryStore::now(), "Not really codex");
+        posing.author = "codex";
+        posing.revision = 1;
+        QVERIFY(write(journal + "/a/" + posing.id + ".oma",
+                      Crypto::encryptAgentFile(claudeKey.keys, inboxKey, EntryStore::serialize(posing))));
+        loaded = Agents::loadInbox(journal, master);
+        QCOMPARE(loaded.entries.size(), 2);
+        QCOMPARE(loaded.errors.size(), 2);
+        QVERIFY(loaded.errors.join('\n').contains("isn't paired"));
+        QVERIFY(loaded.errors.join('\n').contains("someone else"));
+        QFile::remove(journal + "/a/" + stranger.id + ".oma");
+        QFile::remove(journal + "/a/" + posing.id + ".oma");
+
+        // Taken over, it's in e/ as yours, and claude hears it's no longer its own.
+        const Entry claudes = *std::find_if(loaded.entries.begin(), loaded.entries.end(),
+                                            [&](const Entry &e) { return e.id == id; });
+        const auto taken = Agents::takeOver(journal, master, claudes, &error);
+        QVERIFY2(taken, qPrintable(error));
+        QCOMPARE(taken->author, QString());
+        QCOMPARE(taken->origin, QString("claude"));
+        QVERIFY(QFileInfo::exists(journal + "/e/" + id + ".omj"));
+        QVERIFY(!QFileInfo::exists(journal + "/a/" + id + ".oma"));
+        QVERIFY(!claude.read(id, &error));
+        QVERIFY(error.contains("no longer yours"));
+        QVERIFY(!claude.edit(id, "Again", &error));
+        QVERIFY(error.contains("no longer yours"));
+        QCOMPARE(claude.list(&error)->size(), 0);
+        QCOMPARE(EntryStore::loadAll(journal + "/e", master).entries.first().origin, QString("claude"));
+
+        QVERIFY(codex.remove(codexId, &error));
+        QCOMPARE(Agents::loadInbox(journal, master).entries.size(), 0);
+
+        // Once removed, an agent that still has its key writes to no effect.
+        auto list = *Agents::readList(journal, master);
+        list.first().revoked = true;
+        QVERIFY(Agents::writeList(journal, master, list));
+        QVERIFY(claude.write("Too late", &error));
+        loaded = Agents::loadInbox(journal, master);
+        QCOMPARE(loaded.entries.size(), 0);
+        QVERIFY(loaded.errors.join('\n').contains("which was removed"));
     }
 
     // --- The vault ----------------------------------------------------------

@@ -1,4 +1,5 @@
 {
+  "%1 isn't an agent's key file.": "%1 isn't an agent's key file.",
   "%1 isn't installed, so another font is shown in its place.": "%1 isn't installed, so another font is shown in its place.",
   "%Ln entries couldn't be read:": {
     "one": "%Ln entry couldn't be read:",
@@ -127,6 +128,8 @@
   "The journal is locked.": "The journal is locked.",
   "The journal was made, but its folder couldn't be saved in %1. Choose %2 again next time.": "The journal was made, but its folder couldn't be saved in %1. Choose %2 again next time.",
   "The key file isn't one this version of Omajournal can read.": "The key file isn't one this version of Omajournal can read.",
+  "The list of agents can't be read: %1": "The list of agents can't be read: %1",
+  "The list of agents is in a format this version can't read.": "The list of agents is in a format this version can't read.",
   "The passphrases don't match.": "The passphrases don't match.",
   "This folder already has other files in it. Choose an empty folder, or one that holds a journal.": "This folder already has other files in it. Choose an empty folder, or one that holds a journal.",
   "This isn't an Omajournal file.": "This isn't an Omajournal file.",
@@ -145,5 +148,8 @@
   "Welcome to Omajournal": "Welcome to Omajournal",
   "Within about %1 m": "Within about %1 m",
   "Write something…": "Write something…",
-  "Writing font": "Writing font"
+  "Writing font": "Writing font",
+  "signed by %1 but says it's by someone else.": "signed by %1 but says it's by someone else.",
+  "written by %1, which was removed.": "written by %1, which was removed.",
+  "written by an agent that isn't paired.": "written by an agent that isn't paired."
 }
