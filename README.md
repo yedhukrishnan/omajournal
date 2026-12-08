@@ -19,7 +19,8 @@ a calendar or in a timeline, and keep them unreadable to anyone without your pas
 - **Search:** Ctrl+F narrows the timeline to entries holding every word you type, whatever their case or
   accents, and highlights the matches. `from:claude` keeps what an agent wrote, and `from:me` your own.
 - **Entries from AI agents:** Claude Code and other agents can add entries, and change the ones they
-  added, without being able to read anything else (see [Agents](#agents)).
+  added. Of yours, they read only the entries you share with them, one at a time (see
+  [Agents](#agents)).
 
 It follows the Omarchy theme, light or dark, Hyprland's window rounding, and the language picked under
 Setup > Language, all live.
@@ -200,7 +201,7 @@ reading and changing that agent's own entries and nothing more. Install Omajourn
 | Ctrl+T | Add a tag (Up/Down picks a suggestion) |
 | Ctrl+G | Add where you are |
 | Ctrl+D | Change the date and time |
-| Ctrl+, | Settings (the writing font) |
+| Ctrl+, | Settings (writing font, locking, agents) |
 | Ctrl++ / Ctrl+- / Ctrl+0 | Larger, smaller, or usual-size text |
 | Ctrl+1 | Go to the calendar |
 | Ctrl+2 | Go to the timeline |
